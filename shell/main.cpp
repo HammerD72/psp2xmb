@@ -6483,9 +6483,15 @@ static int card_convert(int app, int ps1) {
     icon_src_path(app, ip, sizeof ip);
     int bubble = is_bubble(app);
     int ovr = !sceClibStrncmp(ip, OVR_DIR, sizeof OVR_DIR - 1);
-    if (ovr) { /* the user's own icon: on a dark card, never the old gate */
-        sceClibSnprintf(path, sizeof path, "%s", ip);
-        if (card_from_icon(path, card, 1, 1)) kind = 2;
+    if (ovr) { /* the user's own icon: a wide one fills the card; else on a dark card. Never the old gate */
+        SceIoStat cs;
+        sceClibSnprintf(path, sizeof path, OVR_DIR "%s_card.png", s_apps[app].id);
+        if (sceIoGetstat(path, &cs) >= 0 && card_from_gate(path, card)) kind = 1;
+        else {
+            sceClibMemset(card, 0, CARD_PX_W * CARD_PX_H * 4);
+            sceClibSnprintf(path, sizeof path, "%s", ip);
+            if (card_from_icon(path, card, 1, 1)) kind = 2;
+        }
     } else if (bubble && gate_path(app, path, sizeof path) && card_from_gate(path, card)) kind = 1; /* PSP: its rectangle */
     else if (bubble && card_from_gate(ip, card)) kind = 3, sceClibSnprintf(path, sizeof path, "%s", ip);
     else if (!s_apps[app].system && gate_path(app, path, sizeof path) && card_from_gate(path, card)) kind = 1;
@@ -6593,6 +6599,29 @@ static void cache_done_save(void) {
 /* cache thread: the pick made into OVR_DIR/<id>.png (128x128, fitted, see-through
  * edges), the app's old icon and card dropped so this pass makes them again.
  * Over 512x512 is refused before decoding (test10: a big PNG's decode is MBs). */
+/* s_ovr_src fitted inside bw x bh (never stretched) and written to dst;
+ * pad: centred on a see-through bw x bh canvas, else just the fitted size */
+static int ovr_fit(const char *dst, int bw, int bh, int pad) {
+    int dw = 0, dh = 0, rw = 0, rh = 0;
+    uint8_t *px = decode_near(s_ovr_src, bw, bh, &dw, &dh);
+    if (px) fit_box(dw, dh, bw, bh, &rw, &rh);
+    uint8_t *f = px ? (uint8_t *)sce_paf_malloc(rw * rh * 4) : NULL;
+    uint8_t *c = f && pad ? (uint8_t *)sce_paf_malloc(bw * bh * 4) : NULL;
+    int ok = 0;
+    if (f && (c || !pad)) {
+        rgba_resize(px, dw, dh, f, rw, rh);
+        if (pad) {
+            sceClibMemset(c, 0, bw * bh * 4);
+            int fx = (bw - rw) / 2, fy = (bh - rh) / 2;
+            for (int y = 0; y < rh; y++) sceClibMemcpy(c + ((fy + y) * bw + fx) * 4, f + y * rw * 4, rw * 4);
+            ok = png_write_rgba(dst, c, bw, bh) == 0;
+        } else ok = png_write_rgba(dst, f, rw, rh) == 0;
+    }
+    if (c) sce_paf_free(c);
+    if (f) sce_paf_free(f);
+    if (px) sce_paf_free(px);
+    return ok;
+}
 static void ovr_apply(void) {
     int app = s_ovr_app;
     if (app < 0 || app >= s_app_count) return;
@@ -6609,6 +6638,8 @@ static void ovr_apply(void) {
     s_apps[app].icon_failed = s_apps[app].card_failed = 0;
     s_ovr_refresh = app;
     char dst[64];
+    sceClibSnprintf(dst, sizeof dst, OVR_DIR "%s_card.png", id);
+    sceIoRemove(dst); /* the last pick's wide card, if any */
     sceClibSnprintf(dst, sizeof dst, OVR_DIR "%s.png", id);
     if (!s_ovr_src[0]) {
         sceIoRemove(dst);
@@ -6628,27 +6659,14 @@ static void ovr_apply(void) {
         return;
     }
     uint64_t t0 = now_us();
-    int dw = 0, dh = 0, rw, rh;
-    uint8_t *px = decode_near(s_ovr_src, 128, 128, &dw, &dh);
-    uint8_t *c = px ? (uint8_t *)sce_paf_malloc(128 * 128 * 4) : NULL;
-    uint8_t *f = NULL;
-    if (c) {
-        fit_box(dw, dh, 128, 128, &rw, &rh);
-        f = (uint8_t *)sce_paf_malloc(rw * rh * 4);
-    }
-    int ok = 0;
-    if (f) {
-        rgba_resize(px, dw, dh, f, rw, rh);
-        sceClibMemset(c, 0, 128 * 128 * 4);
-        int fx = (128 - rw) / 2, fy = (128 - rh) / 2;
-        for (int y = 0; y < rh; y++) sceClibMemcpy(c + ((fy + y) * 128 + fx) * 4, f + y * rw * 4, rw * 4);
-        sceIoMkdir(OVR_DIR, 0777);
-        ok = png_write_rgba(dst, c, 128, 128) == 0;
-    }
-    if (f) sce_paf_free(f);
-    if (c) sce_paf_free(c);
-    if (px) sce_paf_free(px);
+    sceIoMkdir(OVR_DIR, 0777);
+    int ok = ovr_fit(dst, 128, 128, 1);
     xs_log("custom icon: %s -> %s %s (%d x %d, %u ms)", s_ovr_src, dst, ok ? "made" : "FAILED", w, h, (unsigned)((now_us() - t0) / 1000));
+    if (ok && w * 2 >= h * 3) { /* user: a wide picture fills the PS3 Style card, as a gate does */
+        sceClibSnprintf(dst, sizeof dst, OVR_DIR "%s_card.png", id);
+        int cok = ovr_fit(dst, 160, 90, 0);
+        xs_log("custom icon: wide, %s %s for the PS3 Style card", dst, cok ? "made" : "FAILED");
+    }
 }
 static int cache_thread(SceSize, void *) {
     sceIoMkdir("ux0:data/psp2xmb", 0777);
