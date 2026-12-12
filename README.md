@@ -27,7 +27,7 @@ psp2xmb is a taiHEN plugin that turns the LiveArea home screen into a full PS3-s
 - **Custom categories**: make your own, rename them, reorder them, and delete one with Triangle.
 - **Folders**: group apps inside a category. Opening a folder slides it aside, PS3-style.
 - **Arrange mode**: pick up a category and carry it to a new spot.
-- **Your own icons**: put PNGs (up to 512 x 512) in `ux0:data/psp2xmb/custom/`, then Triangle on a game or app > **Change Icon...** and pick one. "Default icon" puts its own back. Sony's apps keep their PS3 icons.
+- **Your own icons**: put PNGs (up to 512 x 512) in `ux0:data/psp2xmb/custom/`, then Triangle on a game or app > **Change Icon...** and pick one. "Default icon" puts its own back. A wide PNG (3:2 or wider, e.g. 320 x 176) fills the whole card in PS3 Style; a square one sits on the dark card. Sony's apps keep their PS3 icons.
 - **Your own names**: put `TITLEID=Name` lines in `ux0:data/psp2xmb/names.txt` (for example `PSPEMU007=Policenauts`) to rename any game or app.
 - A clock, date and battery readout, top right.
 
