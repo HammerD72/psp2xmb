@@ -1671,7 +1671,9 @@ static unsigned s_rebinds; /* rows given a new entry (title + icon) */
 static int icon_bad(int app) { return s_icon_card && !s_apps[app].card_failed && !sys_ps3_name(app) ? 0 : s_apps[app].icon_failed; } /* no card at all: the main icon's flag */
 static int s_icon_fresh; /* app_icon read this icon from the card just now */
 static unsigned s_icon_loads; /* icons decoded on this thread, ever */
-static uint64_t s_icons_first_t; /* the first screen of icons is up */
+static uint64_t s_icons_first_t; /* the first screen of icons is up (0 again on each return home) */
+static uint64_t s_icons_t0;      /* when that screen's rows were first bound */
+static int s_icons_returns;      /* returns home so far (the timing line says which) */
 static int s_cache_skipped;
 static graph::Surface *app_icon(int app) {
     s_icon_fresh = 0;
@@ -1867,7 +1869,7 @@ static void layout_items(void) {
     /* moving: one every other frame (p42: a decode is 2.5-6 ms of a 16 ms
      * frame), so rows coming on screen get their icon during the scroll */
     static unsigned parity;
-    s_icon_budget = fabs_(s_item_scroll - last_scroll) < 0.01f ? 1 : (++parity & 1);
+    s_icon_budget = fabs_(s_item_scroll - last_scroll) < 0.01f ? (s_gxt_ok && !s_gxt_bad ? 3 : 1) : (++parity & 1); /* still: 3 gxt icons a frame (~0.3 ms each), 1 PNG */
     static int moving_logged;
     if (!moving_logged && s_icon_budget && fabs_(s_item_scroll - last_scroll) >= 0.01f) moving_logged = 1, xs_log("scroll: icons load while the list moves (1 per 2 frames, file reads queued ahead)");
     /* just back home (switcher, an app): SceShell is still loading its own
@@ -1891,7 +1893,7 @@ static void layout_items(void) {
     /* user (slow icons after a reboot): how long the first screen of icons
      * takes, from the first frame with rows bound to the last row's icon */
     if (!s_icons_first_t) {
-        static uint64_t t0;
+        uint64_t &t0 = s_icons_t0;
         static unsigned loads0;
         int rows = 0, waiting = 0;
         for (int k = 0; k < ITEM_SLOTS; k++)
@@ -1899,7 +1901,8 @@ static void layout_items(void) {
         if (rows && !t0) t0 = tnow, loads0 = s_icon_loads;
         if (t0 && !waiting) {
             s_icons_first_t = tnow;
-            xs_log("icons: first screen done in %u ms (%d rows, %u loads, %u prefetched; cache pass %s)", (unsigned)((tnow - t0) / 1000), rows,
+            xs_log("icons: %s screen done in %u ms (%d rows, %u loads, %u prefetched; cache pass %s)", s_icons_returns ? "back home," : "first",
+                   (unsigned)((tnow - t0) / 1000), rows,
                    s_icon_loads - loads0, s_pf_hits, s_cache_skipped ? "skipped" : s_cache_done ? "done" : "still running");
         }
     }
@@ -5711,7 +5714,11 @@ static void frame(void *arg) {
         if (!vis && s_settings_dirty) save_settings_now(); /* leaving home: an app may never give it back */
         if (!vis) s_launch_frames = 0;
         if (vis) read_button_assign(); /* the setting may have changed */
-        if (vis) s_icon_hold_until = now_us() + 800000;
+        /* user (test12: icons slow back from an app): 0.8 s was for icon reads on
+         * the UI thread (p16: 442 ms). Reads are on the prefetch thread now and a
+         * gxt icon loads in ~0.3 ms: 0.2 s, just past SceShell's own page rebuild */
+        if (vis) s_icon_hold_until = now_us() + 200000;
+        if (vis && s_intro_done && s_icons_returns < 6) s_icons_returns++, s_icons_first_t = 0, s_icons_t0 = 0; /* time it again (first 6 returns) */
         if (vis) rescan_if_installed();
         if (vis) update_running_app();
         xs_log("home visible %d", vis);
