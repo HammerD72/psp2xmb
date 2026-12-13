@@ -6624,6 +6624,13 @@ static void icon_cache_name_png(int app, char *out, int size);
 /* user (test): game icons and cards as uncompressed gxt next to their PNG, so the
  * list copies the pixels instead of unpacking a PNG (test8: 5-6 ms worst frames) */
 static void icon_cache_name(int app, char *out, int size) {
+    static int nogxt_checked; /* test (user: icons uglier since 0.2): ux0:data/psp2xmb/nogxt = the PNGs, as before the gxt copies */
+    if (!nogxt_checked) {
+        SceIoStat st;
+        nogxt_checked = 1;
+        if (sceIoGetstat("ux0:data/psp2xmb/nogxt", &st) >= 0) s_gxt_bad = 1, xs_log("icons: nogxt file found, game icons and cards load from their PNGs (gxt copies ignored)");
+        else xs_log("icons: no nogxt file, game icons and cards load from their gxt copies");
+    }
     icon_cache_name_png(app, out, size);
     int n = sceClibStrnlen(out, size);
     if (!s_gxt_bad && !sys_ps3_name(app) && n > 4 && !sceClibMemcmp(out + n - 4, ".png", 4)) sceClibMemcpy(out + n - 4, ".gxt", 4);
