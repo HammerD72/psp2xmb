@@ -380,7 +380,7 @@ static int s_opt_open; /* the Options / XMB Settings panel is up */
 
 /* ---------- Game: installed apps (ux0:app) ---------- */
 
-#define MAX_APPS 448 /* p28: 160 ROMs filled the old 256 with ~46 apps; +~105 KB paf heap (App ~550 B) */
+#define MAX_APPS 1536 /* issue #3: a 1 TB card ran past 448 (Settings empty); only what is found is allocated (s_app_cap). Was 448; p28: 160 ROMs filled the old 256 with ~46 apps; +~105 KB paf heap (App ~550 B) */
 #define ITEM_SLOTS 9 /* 1 above the bar, the selected one, 7 below */
 #define ITEMS_ABOVE 1 /* a 2nd one would sit under the Vita's status bar */
 struct App {
@@ -398,6 +398,7 @@ struct App {
 };
 static App *s_apps;
 static int s_app_count;
+static int s_vs0_dirs = -1;
 static int s_app_cap; /* phase 1: s_apps holds this many (what was found + room), not always MAX_APPS (448 x 284 B = 124 KB) */
 /* ROMs from ux0:roms (XMB Settings > ROMs, off by default): system 3 entries
  * in Emulators, started in RetroArch (RETROVITA) with the core picked by the
@@ -408,7 +409,7 @@ static int s_roms_rescan; /* ROMs toggled: lists again on leaving XMB Settings *
 #define ROM_PATH 160 /* "ux0:/roms/Nintendo - Game Boy Advance/<No-Intro name>.zip" */
 static char (*s_rom_path)[ROM_PATH];
 static short s_rom_core[MAX_ROMS];
-static short s_rom_of[MAX_APPS];
+static short *s_rom_of; /* s_app_cap entries, with s_apps */
 static int s_item; /* selected position in the current category's list */
 static short *s_list[NCAT];    /* per category: app indices, sorted by title */
 static int s_list_n[NCAT];
@@ -421,7 +422,7 @@ static int s_lists_gen;        /* bumped whenever the lists are rebuilt */
  * call load_state() again (it reads the assignments by title ID). */
 #define MAX_FOLDERS 16
 #define FOLDER_NAME 32
-static uint8_t s_folder_id[MAX_APPS];
+static uint8_t *s_folder_id; /* s_app_cap entries, with s_apps */
 static uint8_t s_folder_cat[MAX_FOLDERS];
 static char s_folder_name[MAX_FOLDERS][FOLDER_NAME]; /* "" = slot unused */
 
@@ -639,7 +640,7 @@ static int homebrew_cat(const char *id, const wchar_t *t) {
     return 4; /* Game */
 }
 
-static void scan_dir(const char *base, int system, Scratch &sfo) {
+static void scan_dir(const char *base, int system, Scratch &sfo, int limit) {
     SceUID d = sceIoDopen(base);
     if (d < 0) {
         xs_log("apps: cannot open %s 0x%08X", base, d);
@@ -647,7 +648,7 @@ static void scan_dir(const char *base, int system, Scratch &sfo) {
     }
     SceIoDirent e;
     int added = 0;
-    while (s_app_count < s_app_cap) {
+    while (s_app_count < limit) {
         sce_paf_memset(&e, 0, sizeof e);
         if (sceIoDread(d, &e) <= 0) break;
         if (!SCE_S_ISDIR(e.d_stat.st_mode) || sceClibStrnlen(e.d_name, 256) != 9) {
@@ -842,7 +843,9 @@ static void dump_apps(void) {
 static void rebuild_flist(void) {
     s_flist_n = 0;
     if (!s_open_folder) return;
-    if (!s_flist) s_flist = (short *)sce_paf_malloc(sizeof(short) * MAX_APPS);
+    static int fcap;
+    if (s_flist && fcap != s_app_cap) sce_paf_free(s_flist), s_flist = NULL; /* the app room grew */
+    if (!s_flist) s_flist = (short *)sce_paf_malloc(sizeof(short) * (s_app_cap + 48)), fcap = s_app_cap;
     if (!s_flist) return;
     if (s_open_folder == FOLDER_CFG) {
         short rows[48];
@@ -862,8 +865,12 @@ static void rebuild_flist(void) {
 }
 
 static void build_lists(void) {
+    static int lcap;
+    for (int c = 0; c < NCAT && lcap != s_app_cap; c++)
+        if (s_list[c]) sce_paf_free(s_list[c]), s_list[c] = NULL; /* the app room grew: sized to it, not 448 */
+    lcap = s_app_cap;
     for (int c = 0; c < NCAT; c++) {
-        if (!s_list[c] && cat_exists(c)) s_list[c] = (short *)sce_paf_malloc(sizeof(short) * (MAX_APPS + MAX_FOLDERS));
+        if (!s_list[c] && cat_exists(c)) s_list[c] = (short *)sce_paf_malloc(sizeof(short) * (s_app_cap + MAX_FOLDERS + 2));
         s_list_n[c] = 0;
     }
     for (int i = 0; i < s_app_count; i++) {
@@ -1337,15 +1344,28 @@ static void scan_apps(void) {
     uint64_t t0 = now_us();
     s_ux0_dirs = count_dirs("ux0:app");
     { /* phase 1: room for what is there (+16 for installs before the next rescan), not 448 */
-        static int vs0 = -1;
-        if (vs0 < 0) vs0 = count_dirs("vs0:app");
+        if (s_vs0_dirs < 0) s_vs0_dirs = count_dirs("vs0:app");
+        int vs0 = s_vs0_dirs;
         int cap = (s_ux0_dirs > 0 ? s_ux0_dirs : 0) + (vs0 > 0 ? vs0 : 32) + (s_roms_on ? MAX_ROMS : 0) + 1 + 16;
         if (cap > MAX_APPS) cap = MAX_APPS;
         if (!s_apps || cap > s_app_cap) {
             if (s_apps) sce_paf_free(s_apps);
             s_apps = (App *)sce_paf_malloc(sizeof(App) * cap);
+            short *ro = (short *)sce_paf_malloc(sizeof(short) * cap); /* these two keep what they held: folders survive */
+            uint8_t *fi = (uint8_t *)sce_paf_malloc(cap);
+            if (ro) sceClibMemset(ro, 0, sizeof(short) * cap);
+            if (fi) sceClibMemset(fi, 0, cap);
+            if (ro && s_rom_of) sceClibMemcpy(ro, s_rom_of, sizeof(short) * s_app_cap);
+            if (fi && s_folder_id) sceClibMemcpy(fi, s_folder_id, s_app_cap);
+            if (s_rom_of) sce_paf_free(s_rom_of);
+            if (s_folder_id) sce_paf_free(s_folder_id);
+            s_rom_of = ro, s_folder_id = fi;
+            if (!ro || !fi) {
+                if (s_apps) sce_paf_free(s_apps);
+                s_apps = NULL;
+            }
             s_app_cap = s_apps ? cap : 0;
-            xs_log("apps: room for %d (%d KB, was always %d KB for %d)", s_app_cap, (int)(sizeof(App) * cap) >> 10, (int)(sizeof(App) * MAX_APPS) >> 10, MAX_APPS);
+            xs_log("apps: room for %d (%d KB; %d ux0 + %d vs0 folders, limit %d)", s_app_cap, (int)((sizeof(App) + 3) * cap) >> 10, s_ux0_dirs, vs0, MAX_APPS);
         }
     }
     if (!s_apps) return;
@@ -1360,8 +1380,11 @@ static void scan_apps(void) {
     else {
         Scratch sfo(8192); /* param.sfo reads, freed after the scan */
         if (!sfo.p) return;
-        scan_dir("ux0:app", 0, sfo);
-        scan_dir("vs0:app", 1, sfo);
+        /* issue #3: 448+ games filled the list before vs0:app, Settings came up empty: Sony's apps and our entry keep their room */
+        int room = s_app_cap - (s_vs0_dirs > 0 ? s_vs0_dirs : 32) - 1;
+        scan_dir("ux0:app", 0, sfo, room);
+        if (s_app_count >= room) xs_log("apps: ux0:app stopped at %d of %d folders, room kept for vs0:app", s_app_count, s_ux0_dirs);
+        scan_dir("vs0:app", 1, sfo, s_app_cap);
         if (key && s_app_count < s_app_cap) apps_cache_save(key);
         else key = 0;
         xs_log("apps: %d scanned from param.sfo, %d ms, saved to apps.bin", s_app_count, (int)((now_us() - t0) / 1000));
