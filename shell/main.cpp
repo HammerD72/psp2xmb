@@ -1948,6 +1948,22 @@ static void layout_items(void) {
                    s_icon_loads - loads0, s_pf_hits, s_cache_skipped ? "skipped" : s_cache_done ? "done" : "still running");
         }
     }
+    /* user (icons slow on a category switch): from the press to the last
+     * row's icon of the new category, the first 12 switches a session */
+    static uint64_t sw_press;
+    static unsigned sw_loads0, sw_hits0;
+    static int sw_logs;
+    if (sw_press && drawn_cat == s_selected && !s_open_folder) {
+        int rows = 0, waiting = 0;
+        for (int k = 0; k < ITEM_SLOTS; k++)
+            if (bound[k] >= 0 && bound[k] < MAX_APPS) rows++, waiting += !icon_ok[k];
+        if (!waiting) {
+            if (rows && sw_logs++ < 12)
+                xs_log("category switch: icons done %u ms after the press (%d rows, %u loads, %u prefetched)",
+                       (unsigned)((tnow - sw_press) / 1000), rows, s_icon_loads - sw_loads0, s_pf_hits - sw_hits0);
+            sw_press = 0;
+        }
+    }
     /* #11, PS3 category switch (video 0:52.3): the old list fades out
      * (SW_OUT_US), then the new one fades in sliding from the side it came
      * from (SW_IN_US). It swapped in one frame. Same widgets, meta alpha only. */
@@ -1966,6 +1982,7 @@ static void layout_items(void) {
         if (sw_phase != 1) {
             sw_phase = 1, sw_t = tnow, sw_from = sw_m;
             sw_dir = cat_vpos(s_selected) > cat_vpos(sw_cat) ? 1.0f : -1.0f;
+            sw_press = tnow, sw_loads0 = s_icon_loads, sw_hits0 = s_pf_hits;
             static int logged;
             if (!logged++) xs_log("category switch: fade out %d ms, slide+fade in %d ms", SW_OUT_US / 1000, SW_IN_US / 1000);
         }
