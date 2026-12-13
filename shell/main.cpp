@@ -4559,6 +4559,24 @@ static int move_item(int it) {
  * off: SetActivate(false) on it, even briefly, broke the PS button later).
  * After a sideways drag on the XMB, the strip is snapped back home. */
 static int s_strip_snap;
+/* Notifications (user): a tap in the top-right corner, where Sony's
+ * notification circle sits, hides the XMB and gives SceShell's status bar
+ * back (seen, taps and focus), so its notification panel (downloads too)
+ * can be used. The same tap reaches the bar: its taps stay on under the XMB,
+ * only its focus is off. O brings the XMB back. */
+static int s_notif;
+static void notif_open(const char *why) {
+    if (s_notif) return;
+    s_notif = 1;
+    if (s_page) s_page->Hide();
+    xs_log("notifications: %s: XMB hidden, status bar shown with its taps, O returns", why);
+}
+static void notif_close(const char *why) {
+    if (!s_notif) return;
+    s_notif = 0;
+    if (s_page) s_page->Show();
+    xs_log("notifications: closed (%s), XMB back", why);
+}
 #define TOUCH_ROW_PX ITEM_STEP /* screen px per row */
 static void touch_input(void) {
     static int down, sx, sy, ly, axis, applied, start_item;
@@ -4573,6 +4591,7 @@ static void touch_input(void) {
     if (on && !down) {
         if (y < 32) { /* the status bar's edge: not ours */
             down = 2;
+            if (x >= 760) notif_open("tap in the top-right corner"); /* Sony's notification circle */
             return;
         }
         down = 1, sx = x, sy = ly = y, axis = 0, applied = 0, start_item = s_item, t0 = tl = now, vy = 0.0f;
@@ -4812,6 +4831,10 @@ static void handle_input(void) {
     }
     /* a launch is under way (or its error dialog is up): the buttons belong to it */
     if (s_launch_frames) return;
+    if (s_notif) { /* notifications: the buttons are SceShell's, O brings the XMB back */
+        if (pressed & s_btn_back) notif_close("O");
+        return;
+    }
     /* the stick, once per frame; its new direction counts as a press */
     static unsigned stick_old;
     unsigned stick = stick_dir(pad), stick_new = stick & ~stick_old;
@@ -4955,17 +4978,21 @@ static void statusbar_fade(int faded) {
     xs_log("status bar %s (meta alpha %d%%)", faded ? "faded" : "shown", (int)(saved * 100.0f));
 }
 
-/* the status bar's taps and focus: off while it is faded (statusbar_fade) */
-static void statusbar_quiet(int quiet) {
+/* the status bar's taps and focus. Taps: off on LiveAreas (an invisible bar
+ * opened Sony's notifications there), on under the XMB (a tap on the
+ * notification circle opens them, notif_open shows the bar). Focus: off
+ * while faded (the D-pad selected the notification corner under the XMB) */
+static void statusbar_quiet(int taps_off, int focus_off) {
     static ui::Widget *w;
     static int cur;
+    int want = (taps_off ? 1 : 0) | (focus_off ? 2 : 0);
     if (w != s_statusbar) w = s_statusbar, cur = 0; /* a new bar starts active */
-    if (!w || cur == quiet) return;
-    cur = quiet;
-    w->SetActivate(!quiet);
-    set_focus_tree(w, !quiet, 0);
+    if (!w || cur == want) return;
+    cur = want;
+    w->SetActivate(!taps_off);
+    set_focus_tree(w, !focus_off, 0);
     static int logs;
-    if (logs++ < 6) xs_log("status bar: taps %s", quiet ? "off (faded)" : "on");
+    if (logs++ < 6) xs_log("status bar: taps %s, focus %s", taps_off ? "off" : "on", focus_off ? "off" : "on");
 }
 
 /* one-time dump of the status bar's widgets (hash, children), to find
@@ -5792,7 +5819,7 @@ static void frame(void *arg) {
             log_mem("no home", 1);
         }
         /* the status bar lives on: give it its input back */
-        statusbar_quiet(0);
+        statusbar_quiet(0, 0);
         s_input_owned = 0;
         statusbar_fade(0);
         s_xmb_front = 0;
@@ -5856,6 +5883,7 @@ static void frame(void *arg) {
     if (vis != s_last_vis) {
         if (!vis && s_settings_dirty) save_settings_now(); /* leaving home: an app may never give it back */
         if (!vis) s_launch_frames = 0;
+        if (!vis && s_notif) s_notif = 0, xs_log("notifications: closed (left home: an overlay, a LiveArea or an app)");
         if (vis) read_button_assign(); /* the setting may have changed */
         /* user (test12: icons slow back from an app): 0.8 s was for icon reads on
          * the UI thread (p16: 442 ms). Reads are on the prefetch thread now and a
@@ -5980,8 +6008,8 @@ static void frame(void *arg) {
     /* user: the black status bar off on LiveAreas too. Faded = no taps
      * either (review: on a LiveArea the invisible bar still opened Sony's
      * notifications), and vis (not owned) keeps it off while a launch starts */
-    statusbar_quiet(vis || on_la);
-    statusbar_fade(vis || on_la);
+    statusbar_quiet(on_la || (vis && s_launch_frames), (vis && !s_notif) || on_la);
+    statusbar_fade((vis && !s_notif) || on_la);
     static int dumped;
     if (owned && !dumped && s_statusbar && s_log_verbose) {
         int lines = 0;
