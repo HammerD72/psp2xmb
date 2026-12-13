@@ -2028,7 +2028,7 @@ static void layout_items(void) {
         list_meta(e, e);
         drawn = -1.0f; /* lay out every frame of the slide */
     }
-    { /* user (cards blurry at 2x): once the list rests 150 ms on a card, the
+    { /* user (cards blurry at 2x): once the list rests 50 ms on a card, the
        * selected row shows its sharp 160x90 copy (drawn 1:1, one 56 KB texture,
        * read off the UI thread); the 80x45 card is put back as soon as the
        * selection moves, and the copy freed */
@@ -2056,7 +2056,7 @@ static void layout_items(void) {
         else if (hi_slot < 0 && a != hi_fail) {
             if (want != a) want = a, want_t = tnow;
             graph::SurfacePool *pool = surface_pool();
-            if (tnow - want_t >= 150000 && pool && pool->GetFreeSize() >= CARD_HI_W * CARD_HI_H * 4 + 4096) {
+            if (tnow - want_t >= 50000 && pool && pool->GetFreeSize() >= CARD_HI_W * CARD_HI_H * 4 + 4096) {
                 char name[32];
                 sceClibSnprintf(name, sizeof name, s_gxt_bad ? "%s_xmb160.png" : "%s_xmb160.gxt", s_apps[a].id);
                 uint8_t *buf = NULL;
@@ -2071,7 +2071,7 @@ static void layout_items(void) {
                     *hi = intrusive_ptr<graph::Surface>();
                     if (logs++ < 3) xs_log("cards: no sharp copy for %s, the 80x45 card stays", s_apps[a].id);
                 }
-            } else if (tnow - want_t >= 150000 && pool && pool->GetFreeSize() < CARD_HI_W * CARD_HI_H * 4 + 4096) {
+            } else if (tnow - want_t >= 50000 && pool && pool->GetFreeSize() < CARD_HI_W * CARD_HI_H * 4 + 4096) {
                 static int full_logged;
                 if (!full_logged++) xs_log("cards: pool too full for the sharp copy (%u KB free), the 80x45 card stays", (unsigned)(pool->GetFreeSize() >> 10));
             }
