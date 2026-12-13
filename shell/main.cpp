@@ -3292,7 +3292,7 @@ static int opt_count(void) {
     case OPT_SELECT: return s_sel_opts ? s_sel_n + 2 : 0;
     case OPT_RESET: return 2;
     case OPT_SHOWHIDE: return showhide_count();
-    case OPT_WAVE_EDIT: return 16;
+    case OPT_WAVE_EDIT: return 17;
     case OPT_WAVE_RGB: return 3;
     case OPT_CFG: return cfg_rows();
     case OPT_HIDDEN: return hidden_count();
@@ -3545,10 +3545,10 @@ static void opt_line(int r, wchar_t *line) {
         break;
     }
     case OPT_WAVE_EDIT: { /* PS3: plain names; a colour swatch or a slider bar beside them (slider_draw) */
-        static const wchar_t *const n[16] = {L"Sky Red", L"Sky Green", L"Sky Blue", L"Horizon Red", L"Horizon Green", L"Horizon Blue",
+        static const wchar_t *const n[17] = {L"Sky Red", L"Sky Green", L"Sky Blue", L"Horizon Red", L"Horizon Green", L"Horizon Blue",
                                              L"Ribbon Red", L"Ribbon Green", L"Ribbon Blue", L"Saturation", L"Shine", L"Glow",
-                                             L"Wave Height", L"Wave Speed", L"Edge Shine", L"Reset to Default"};
-        w_copy(line, 64, n[r < 16 ? r : 0]);
+                                             L"Wave Height", L"Wave Speed", L"Edge Shine", L"Reset to Default", L"Randomize All"};
+        w_copy(line, 64, n[r < 17 ? r : 0]);
         break;
     }
     case OPT_WAVE_RGB: {
@@ -4523,6 +4523,22 @@ static void opt_apply(void) {
             save_settings();
             opt_draw();
             xs_log("wave: custom %d reset to default", s_wedit + 1);
+        }
+        if (r == 16 && s_wavec && s_wedit >= 0) { /* Randomize All (user): every colour and slider of this slot */
+            static uint32_t seed;
+            uint8_t *v = &s_wavec[s_wedit * WC];
+            if (!seed) seed = (uint32_t)now_us() | 1;
+            for (int j = 0; j < WC; j++) {
+                seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5; /* xorshift32 */
+                int x = (int)(seed >> 24);
+                /* colours: anything; sliders kept watchable (no frozen or frantic
+                 * wave, no white-out glow) */
+                v[j] = (uint8_t)(j < 9 ? x : j == 10 ? x / 3 : j == 12 ? 64 + x / 2 : 32 + x * 3 / 4);
+            }
+            s_wedit_dirty = 1;
+            save_settings();
+            opt_draw();
+            xs_log("wave: custom %d randomized (sky %02x%02x%02x, ribbon %02x%02x%02x)", s_wedit + 1, v[0], v[1], v[2], v[6], v[7], v[8]);
         }
         return;
     case OPT_WAVE_RGB:
