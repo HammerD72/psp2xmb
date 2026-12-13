@@ -1555,6 +1555,8 @@ static const char *system_uri(const wchar_t *t) {
 #define ITEM_STEP (s_icon_card ? 58.0f : ITEM_SPACING * 544.0f / 1080.0f) /* cards: 45 px tall, 13 px apart */
 #define CARD_W 80.0f /* LiveArea Start cards: 80x45, 160x90 when selected (PS3 ICON0 at Vita size) */
 #define CARD_H 45.0f
+#define CARD_HI_W 160 /* the selected row's sharp copy: drawn 1:1 (user: 80x45 at 2x was blurry) */
+#define CARD_HI_H 90
 #define ITEM_ABOVE_Y PS3_Y(120.0f)      /* item-above-1, above the bar */
 #define ITEM_ICON_PX 80.0f
 /* PS3 layout_grid_table: a square box, 194/81 px at 1080p -> 97/41 at 544p.
@@ -2025,6 +2027,55 @@ static void layout_items(void) {
         sw_x = sw_dir * SW_SLIDE * (1.0f - e);
         list_meta(e, e);
         drawn = -1.0f; /* lay out every frame of the slide */
+    }
+    { /* user (cards blurry at 2x): once the list rests 150 ms on a card, the
+       * selected row shows its sharp 160x90 copy (drawn 1:1, one 56 KB texture,
+       * read off the UI thread); the 80x45 card is put back as soon as the
+       * selection moves, and the copy freed */
+        static intrusive_ptr<graph::Surface> *hi; /* paf heap, not a static object */
+        static int hi_app = -1, hi_slot = -1, hi_fail = -1, want = -1, logs;
+        static uint64_t want_t;
+        static unsigned fail_gen;
+        if (fail_gen != (unsigned)s_cache_gen) fail_gen = (unsigned)s_cache_gen, hi_fail = -1; /* the cache pass made more: try again */
+        if (!hi && (hi = (intrusive_ptr<graph::Surface> *)sce_paf_malloc(sizeof *hi)) != NULL) sce_paf_memset(hi, 0, sizeof *hi);
+        int k = (s_item % ITEM_SLOTS + ITEM_SLOTS) % ITEM_SLOTS, a = bound[k];
+        int ok = hi && s_icon_card && sw_phase == 0 && a >= 0 && a < MAX_APPS && icon_ok[k] && s_row_ar[k] > 1.3f && s_item_icons[k] &&
+                 !sys_ps3_name(a) && !s_apps[a].card_failed && fabs_(s_item_scroll - (float)s_item) < 0.01f;
+        if (hi_slot >= 0 && (!ok || hi_slot != k || hi_app != a || bound[hi_slot] != hi_app)) { /* moved: the 80x45 card back */
+            if (bound[hi_slot] == hi_app && s_item_icons[hi_slot]) {
+                graph::Surface *lo = app_icon(hi_app);
+                if (lo) {
+                    intrusive_ptr<graph::Surface> p(lo, true);
+                    s_item_icons[hi_slot]->SetTexture(p);
+                } else icon_ok[hi_slot] = 0; /* evicted meanwhile: read again */
+            }
+            *hi = intrusive_ptr<graph::Surface>();
+            hi_slot = hi_app = -1;
+        }
+        if (!ok) want = -1;
+        else if (hi_slot < 0 && a != hi_fail) {
+            if (want != a) want = a, want_t = tnow;
+            graph::SurfacePool *pool = surface_pool();
+            if (tnow - want_t >= 150000 && pool && pool->GetFreeSize() >= CARD_HI_W * CARD_HI_H * 4 + 4096) {
+                char name[32];
+                sceClibSnprintf(name, sizeof name, s_gxt_bad ? "%s_xmb160.png" : "%s_xmb160.gxt", s_apps[a].id);
+                uint8_t *buf = NULL;
+                int size = 0, r = pf_take(a + 0x10000 /* its own prefetch key: the row's own card read stays apart */, name, &buf, &size);
+                if (r > 0) *hi = load_png_mem(buf, size), sce_paf_free(buf);
+                if (r > 0 && hi->get()) {
+                    s_item_icons[k]->SetTexture(*hi);
+                    hi_slot = k, hi_app = a;
+                    if (logs++ < 3) xs_log("cards: sharp copy on the selected row (%s, %d x %d, %u ms after it was selected)", name, (int)(*hi)->GetWidth(), (int)(*hi)->GetHeight(), (unsigned)((tnow - want_t) / 1000));
+                } else if (r != 0) { /* not made (PS1 case, custom pick pending) or refused: the 80x45 card stays */
+                    hi_fail = a;
+                    *hi = intrusive_ptr<graph::Surface>();
+                    if (logs++ < 3) xs_log("cards: no sharp copy for %s, the 80x45 card stays", s_apps[a].id);
+                }
+            } else if (tnow - want_t >= 150000 && pool && pool->GetFreeSize() < CARD_HI_W * CARD_HI_H * 4 + 4096) {
+                static int full_logged;
+                if (!full_logged++) xs_log("cards: pool too full for the sharp copy (%u KB free), the 80x45 card stays", (unsigned)(pool->GetFreeSize() >> 10));
+            }
+        }
     }
     if (drawn_cat != s_selected) {
         for (int k = 0; k < ITEM_SLOTS; k++) bound[k] = -2;
@@ -6302,8 +6353,6 @@ static intrusive_ptr<graph::Surface> load_cached(const char *cache_name) {
  * sees the finished 80x45 card (14 KB), loaded like any icon. */
 #define CARD_PX_W 80
 #define CARD_PX_H 45
-#define CARD_HI_W 160 /* the selected row's sharp copy: drawn 1:1 (user: 80x45 at 2x was blurry) */
-#define CARD_HI_H 90
 static int s_cards_hi;
 static int s_cards_gate, s_cards_failed;
 static uint8_t *read_whole(const char *path, int *len, int max) { /* + a NUL after the data */
