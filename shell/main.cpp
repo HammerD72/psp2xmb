@@ -1554,8 +1554,6 @@ static const char *system_uri(const wchar_t *t) {
 #define ITEM_BELOW1_Y PS3_Y(560.0f + 87.0f + ITEM_SPACING) /* + ITEM_ACTIVE_PAD + ITEM_SPACING */
 #define ITEM_STEP (s_icon_card ? 58.0f : ITEM_SPACING * 544.0f / 1080.0f) /* cards: 45 px tall, 13 px apart */
 #define CARD_W 80.0f /* LiveArea Start cards: 80x45, 160x90 when selected (PS3 ICON0 at Vita size) */
-#define CARD_PX_W 112 /* the card's pixels (user: 80x45 at 2x was blurry): 1.4x sharper, 28 KB each */
-#define CARD_PX_H 63
 #define CARD_H 45.0f
 #define ITEM_ABOVE_Y PS3_Y(120.0f)      /* item-above-1, above the bar */
 #define ITEM_ICON_PX 80.0f
@@ -1773,7 +1771,7 @@ static graph::Surface *app_icon(int app) {
         /* pool full (it holds about 13 icons after the theme): free the
          * farthest off-screen icon first, instead of failing the load */
         graph::SurfacePool *pool = surface_pool();
-        if (pool && pool->GetFreeSize() < (s_icon_card ? CARD_PX_W * CARD_PX_H * 4 : ICON_BYTES)) { /* a card is 28 KB */
+        if (pool && pool->GetFreeSize() < ICON_BYTES) {
             int ev = -1, evd = ITEM_SLOTS;
             for (int i = 0; i < ICON_CACHE; i++) {
                 if (i == victim || !s_icon_surf[i].get()) continue;
@@ -5604,7 +5602,7 @@ static uint64_t s_lt_sum, s_lt_t0;
  * focus glow (16), swatches, knob, slider, row glow, panel: 236 KB from the
  * rco files, 512 - 275 at boot. Everything else psp2xmb holds a reference to
  * is counted here once each; what is left over is not ours (paf's). */
-#define RCO_TEX_KB 169 /* gxt: 8 categories 64 px DXT5 4 KB each, 3 folders 128 px 16 KB each, row glow 1, + the PNGs (24) + the focus glow, 128 px PNG (64) */
+#define RCO_TEX_KB 109 /* gxt: 8 categories 64 px DXT5 4 KB each, 3 folders 128 px 16 KB each, focus glow 4 + row glow 1, + the PNGs (24) */
 static int s_cat_hd_gxt; /* the selected category's icon came from a DXT5 .gxt (1 byte a pixel) */
 static int surf_kb(graph::Surface *t) { return t ? (t->GetWidth() * t->GetHeight() * 4 + 512) >> 10 : 0; }
 static void log_pool_owners(int used_kb) {
@@ -6299,9 +6297,11 @@ static intrusive_ptr<graph::Surface> load_cached(const char *cache_name) {
 
 /* ---------- LiveArea Start cards (Icon style test) ----------
  * The app's <gate><startup-image> (280x158), else startup.png, else its
- * icon0 on a dark card: 112x63 PNGs, made once on the cache thread. All the
+ * icon0 on a dark card: 80x45 PNGs, made once on the cache thread. All the
  * decoding is in paf's heap (sce_paf_malloc); the texture pool only ever
- * sees the finished 112x63 card (28 KB), loaded like any icon. */
+ * sees the finished 80x45 card (14 KB), loaded like any icon. */
+#define CARD_PX_W 80
+#define CARD_PX_H 45
 static int s_cards_gate, s_cards_failed;
 static uint8_t *read_whole(const char *path, int *len, int max) { /* + a NUL after the data */
     SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
@@ -6397,7 +6397,7 @@ static int card_from_gate(const char *path, uint8_t *card) {
  * card. Vita icon0s get the bubble circle; PS3 icon files keep their shape.
  * A non-square icon is fitted inside the 41 px square, never squashed. */
 static int card_from_icon(const char *path, uint8_t *card, int circle, int backing) {
-#define CARD_ICON 57 /* the icon on a 112x63 card (41 on the old 80x45: same share of the height) */
+#define CARD_ICON 41 /* the icon at 1:1, 2 px inside the card's height */
     int w = 0, h = 0;
     uint8_t *px = decode_near(path, CARD_ICON, CARD_ICON, &w, &h);
     if (!px) return 0;
@@ -6554,7 +6554,7 @@ static int ps1_extract(int app) {
  * dark card; 0 only when neither decodes (then main's icon) */
 static int card_convert(int app, int ps1) {
     char cache[96], path[96];
-    sceClibSnprintf(cache, sizeof cache, CACHE_DIR "%s_xmb112.png", s_apps[app].id);
+    sceClibSnprintf(cache, sizeof cache, CACHE_DIR "%s_xmb80i.png", s_apps[app].id);
     SceIoStat st;
     if (sceIoGetstat(cache, &st) >= 0) return 1;
     char no[64]; /* test9: OPBA00001 retried on every pass (failed 1 -> 5): an empty marker, tried once */
@@ -6624,20 +6624,13 @@ static void icon_cache_name_png(int app, char *out, int size);
 /* user (test): game icons and cards as uncompressed gxt next to their PNG, so the
  * list copies the pixels instead of unpacking a PNG (test8: 5-6 ms worst frames) */
 static void icon_cache_name(int app, char *out, int size) {
-    static int nogxt_checked; /* test (user: icons uglier since 0.2): ux0:data/psp2xmb/nogxt = the PNGs, as before the gxt copies */
-    if (!nogxt_checked) {
-        SceIoStat st;
-        nogxt_checked = 1;
-        if (sceIoGetstat("ux0:data/psp2xmb/nogxt", &st) >= 0) s_gxt_bad = 1, xs_log("icons: nogxt file found, game icons and cards load from their PNGs (gxt copies ignored)");
-        else xs_log("icons: no nogxt file, game icons and cards load from their gxt copies");
-    }
     icon_cache_name_png(app, out, size);
     int n = sceClibStrnlen(out, size);
     if (!s_gxt_bad && !sys_ps3_name(app) && n > 4 && !sceClibMemcmp(out + n - 4, ".png", 4)) sceClibMemcpy(out + n - 4, ".gxt", 4);
 }
 static void icon_cache_name_png(int app, char *out, int size) {
     if (sys_ps3_name(app)) sceClibSnprintf(out, size, "%s_ps3.gxt", s_apps[app].id); /* user: Sony's apps = their PS3 icon, as Sony does: a 64 px DXT5 gxt (4 KB), both styles, no circle, no card */
-    else if (s_icon_card && !s_apps[app].card_failed) sceClibSnprintf(out, size, "%s_xmb112.png", s_apps[app].id); /* PS3 Style card (same name card_convert writes) */
+    else if (s_icon_card && !s_apps[app].card_failed) sceClibSnprintf(out, size, "%s_xmb80i.png", s_apps[app].id); /* PS3 Style card (same name card_convert writes) */
     else sceClibSnprintf(out, size, "%s_round64e.png" /* the bubble circle; PS1 bubbles: their case icon uncut (e: made again once for that) */, s_apps[app].id);
 }
 /* the Vita Style icon's file, whatever style is on (the cache thread makes both) */
@@ -6646,7 +6639,7 @@ static void bg_cache_name(int app, char *out, int size) { sceClibSnprintf(out, s
 
 /* the cache's layout version: a build that changes cached files bumps it, and
  * the old files are all deleted once (not ~10 removes per app every boot) */
-#define CACHE_VERSION "3" /* 2: icons and cards also as gxt; 3: cards 112x63 */
+#define CACHE_VERSION "2" /* 2: icons and cards also as gxt */
 static void cache_wipe_if_old(void) {
     int n = 0;
     char *v = (char *)read_whole(CACHE_DIR "version.txt", &n, 16);
@@ -6756,7 +6749,7 @@ static void ovr_apply(void) {
         return;
     }
     char p[96];
-    static const char *const k_old[5] = {"%s_round64e.png", "%s_round64e.gxt", "%s_xmb112.png", "%s_xmb112.gxt", "%s_nocard"};
+    static const char *const k_old[5] = {"%s_round64e.png", "%s_round64e.gxt", "%s_xmb80i.png", "%s_xmb80i.gxt", "%s_nocard"};
     for (int k = 0; k < 5; k++) {
         char f[32];
         sceClibSnprintf(f, sizeof f, k_old[k], id);
@@ -6844,7 +6837,7 @@ static int cache_thread(SceSize, void *) {
     xs_log("stack: cache thread %d of 64 KB free after a full pass", sceKernelGetThreadStackFreeSize(0) >> 10);
     s_cache_done = 1;
     xs_log("cache thread: %d files checked (new icons: %d, circle-cropped)", made, s_icons_kept);
-    xs_log("cards: %d new from LiveArea Start images, %d new from the app's icon on a dark card, %d failed (112x63 PNG, decoded in paf's heap, never the texture pool)",
+    xs_log("cards: %d new from LiveArea Start images, %d new from the app's icon on a dark card, %d failed (80x45 PNG, decoded in paf's heap, never the texture pool)",
            s_cards_gate, s_cards_icon, s_cards_failed);
     return sceKernelExitDeleteThread(0);
 }
@@ -7010,7 +7003,7 @@ static void open_page(void) {
     xs_log("icon cache: %d slots (%d KB)", ICON_CACHE, ICON_CACHE * 16);
     swatch_draw(); /* hidden now: found after opt_draw, they sat at the centre until the Colour panel */
     xs_log("colour swatches %s", s_swatch[0] && s_swatch_sel ? "found" : "missing (old rco?)");
-    xs_log("focus glow %s (128 px PNG, 64 KB, drawn about 1:1)", s_glow ? "found" : "missing (old rco?)");
+    xs_log("focus glow %s (DXT5 gxt, 4 KB)", s_glow ? "found" : "missing (old rco?)");
     s_dim_plane = s_page->FindChild("xmb_dim");
     s_crumb = (ui::Text *)s_page->FindChild("xmb_crumb");
     s_crumb_icon = s_page->FindChild("xmb_crumb_icon");
