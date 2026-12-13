@@ -1621,12 +1621,12 @@ static graph::SurfacePool *surface_pool(void);
 /* Icon prefetch (user: scroll stutter; p27 log: a frame with an icon load
  * took 15-28 ms, the rest ~0.1 ms). A small thread reads the cached icon
  * file into the paf heap; the main thread then decodes it from memory
- * (paf MemFile), so the card read is never on the UI thread. 4 slots,
+ * (paf MemFile), so the card read is never on the UI thread. 8 slots,
  * made on first use (paf heap, ~1 KB + the files while in flight). */
 static int s_theme_loaded; /* theme icons done: threads may start (rule 6) */
 enum { PF_FREE, PF_WANT, PF_READY, PF_FAIL };
 struct IconPf { volatile int state; int app; uint64_t t; uint8_t *buf; int size; char path[96]; };
-#define ICON_PF 4
+#define ICON_PF 8 /* user (icons slow on a category switch): a screen of 9 rows in two rounds, not three; +64 KB of paf heap at most while 4 more files are in flight */
 static IconPf *s_pf;
 static volatile int s_pf_thread; /* 0 none, 1 running */
 static unsigned s_pf_hits, s_pf_direct;
@@ -1666,7 +1666,7 @@ static int pf_take(int app, const char *cache, uint8_t **buf, int *size, int tak
         SceUID t = sceKernelCreateThread("psp2xmb_iconpf", pf_thread, 0xA0, 0x2000, 0, 0, NULL);
         s_tid_pf = t;
         s_pf_thread = t >= 0 && sceKernelStartThread(t, 0, NULL) >= 0 ? 1 : -1;
-        xs_log("icons: prefetch thread %s (0x%08X), icon files read off the UI thread", s_pf_thread > 0 ? "started" : "failed", t);
+        xs_log("icons: prefetch thread %s (0x%08X), icon files read off the UI thread, %d at a time", s_pf_thread > 0 ? "started" : "failed", t, ICON_PF);
     }
     if (s_pf_thread < 0) return -1;
     int fr = -1;
