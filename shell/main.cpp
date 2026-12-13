@@ -3076,10 +3076,10 @@ extern "C" void wave_custom_set(const uint8_t *rgb27);
 extern "C" const uint8_t *wave_custom_default(int slot);
 extern "C" int wave_preset_custom(int i); /* its slot 0-2, or -1 */
 /* Custom 1-3 colours: 3 x (sky, horizon, ribbon) RGB, paf heap, made when
- * first edited or loaded; settings.txt "wavec <slot> <26 hex>" (18: old,
+ * first edited or loaded; settings.txt "wavec <slot> <30 hex>" (18, 26, 28: old,
  * colours only). A slot: sky, horizon, ribbon RGB, then shine, glow,
  * height, speed (128 = the PS3 Black shape; glow 0 = none) */
-#define WC 14 /* + saturation (byte 13) */
+#define WC 15 /* + saturation (byte 13), edge shine (byte 14) */
 static uint8_t *s_wavec;
 static int s_wpart; /* OPT_WAVE_RGB: 0 sky, 1 horizon, 2 ribbon */
 static int s_wave_applied = -1; /* slots our preset is on, < 0: none */
@@ -3090,7 +3090,7 @@ static uint8_t *wavec(void) {
         for (int k = 0; k < 3; k++) {
             sceClibMemcpy(s_wavec + k * WC, wave_custom_default(k), 9);
             s_wavec[k * WC + 9] = 128, s_wavec[k * WC + 10] = 0, s_wavec[k * WC + 11] = 128, s_wavec[k * WC + 12] = 128;
-            s_wavec[k * WC + 13] = 128;
+            s_wavec[k * WC + 13] = 128, s_wavec[k * WC + 14] = 128;
         }
         wave_custom_set(s_wavec);
     }
@@ -3292,7 +3292,7 @@ static int opt_count(void) {
     case OPT_SELECT: return s_sel_opts ? s_sel_n + 2 : 0;
     case OPT_RESET: return 2;
     case OPT_SHOWHIDE: return showhide_count();
-    case OPT_WAVE_EDIT: return 15;
+    case OPT_WAVE_EDIT: return 16;
     case OPT_WAVE_RGB: return 3;
     case OPT_CFG: return cfg_rows();
     case OPT_HIDDEN: return hidden_count();
@@ -3545,10 +3545,10 @@ static void opt_line(int r, wchar_t *line) {
         break;
     }
     case OPT_WAVE_EDIT: { /* PS3: plain names; a colour swatch or a slider bar beside them (slider_draw) */
-        static const wchar_t *const n[15] = {L"Sky Red", L"Sky Green", L"Sky Blue", L"Horizon Red", L"Horizon Green", L"Horizon Blue",
+        static const wchar_t *const n[16] = {L"Sky Red", L"Sky Green", L"Sky Blue", L"Horizon Red", L"Horizon Green", L"Horizon Blue",
                                              L"Ribbon Red", L"Ribbon Green", L"Ribbon Blue", L"Saturation", L"Shine", L"Glow",
-                                             L"Wave Height", L"Wave Speed", L"Reset to Default"};
-        w_copy(line, 64, n[r < 15 ? r : 0]);
+                                             L"Wave Height", L"Wave Speed", L"Edge Shine", L"Reset to Default"};
+        w_copy(line, 64, n[r < 16 ? r : 0]);
         break;
     }
     case OPT_WAVE_RGB: {
@@ -3731,6 +3731,7 @@ static uint8_t *wedit_val(int r) { /* the value a row edits, or NULL (a colour r
     if (r >= 0 && r < 9) return &s_wavec[s_wedit * WC + r]; /* sky, horizon, ribbon RGB: first (user) */
     if (r == 9) return &s_wavec[s_wedit * WC + 13];                /* Saturation */
     if (r >= 10 && r < 14) return &s_wavec[s_wedit * WC + 9 + (r - 10)]; /* Shine, Glow, Height, Speed */
+    if (r == 14) return &s_wavec[s_wedit * WC + 14];               /* Edge Shine */
     return NULL;
 }
 static void slider_draw(void) {
@@ -3927,7 +3928,7 @@ static void reset_all_settings(void) {
         for (int k = 0; k < 3; k++) {
             uint8_t *v = &s_wavec[k * WC];
             sceClibMemcpy(v, wave_custom_default(k), 9);
-            v[9] = 128, v[10] = 0, v[11] = 128, v[12] = 128, v[13] = 128;
+            v[9] = 128, v[10] = 0, v[11] = 128, v[12] = 128, v[13] = 128, v[14] = 128;
         }
     if (s_select_act) sce_paf_free(s_select_act), s_select_act = NULL;
     sce_paf_memset(s_emu, 0, sizeof s_emu);
@@ -4508,16 +4509,16 @@ static void opt_apply(void) {
         if (wave_preset_custom(r) >= 0 && wavec()) { /* a custom one: its RGB sliders */
             s_wedit = wave_preset_custom(r);
             opt_set_mode(OPT_WAVE_EDIT);
-            xs_log("wave: custom %d editor open (swatches after saturation)", s_wedit + 1);
+            xs_log("wave: custom %d editor open (swatches after saturation, edge shine %d/255)", s_wedit + 1, s_wavec[s_wedit * WC + 14]);
             return;
         }
         opt_close();
         return;
     case OPT_WAVE_EDIT:
-        if (r == 14 && s_wavec && s_wedit >= 0) { /* Reset to Default: this slot's colours and sliders */
+        if (r == 15 && s_wavec && s_wedit >= 0) { /* Reset to Default: this slot's colours and sliders */
             uint8_t *v = &s_wavec[s_wedit * WC];
             sceClibMemcpy(v, wave_custom_default(s_wedit), 9);
-            v[9] = 128, v[10] = 0, v[11] = 128, v[12] = 128, v[13] = 128;
+            v[9] = 128, v[10] = 0, v[11] = 128, v[12] = 128, v[13] = 128, v[14] = 128;
             s_wedit_dirty = 1;
             save_settings();
             opt_draw();
