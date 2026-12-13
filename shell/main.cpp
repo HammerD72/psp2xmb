@@ -441,7 +441,7 @@ static int s_icon_set; /* XMB Settings > Theme > Icons: 0 the built-in PS3 icons
 static void load_theme_icons(void);
 static void cat_hd_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
-#define CFG_ROWS 25 /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
+#define CFG_ROWS 26 /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
 #define ROM_CONSOLES 30 /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
 #define EMU_LEN 24 /* "@mednafen_pce_fast" (Emu4Vita++ core) + NUL */
 /* with ROMs shown, one "<console> emulator" row per console follows */
@@ -1032,7 +1032,8 @@ static int cfg_group_rows(int g, short *out) {
 }
 static int cfg_top_rows(short *out) {
     static const short top[] = {CFG_GROUP0 + G_THEME, CFG_GROUP0 + G_CATS, CFG_GROUP0 + G_DISPLAY, CFG_GROUP0 + G_SOUND,
-                                17 /* Select button: a row, not a group (user) */, 8 /* Hidden apps */, CFG_GROUP0 + G_ROMS};
+                                17 /* Select button: a row, not a group (user) */, 8 /* Hidden apps */, CFG_GROUP0 + G_ROMS,
+                                25 /* Notifications & Downloads (user) */};
     int n = 0;
     for (unsigned i = 0; i < sizeof top / sizeof top[0]; i++) out[n++] = top[i];
     out[n++] = (short)cfg_reset_row();
@@ -3322,6 +3323,10 @@ static void cfg_line(int r, wchar_t *line) {
         w_copy(line, 64, L"Reset XMB Settings");
         return;
     }
+    if (r == 25) {
+        w_copy(line, 64, L"Notifications & Downloads");
+        return;
+    }
     if (r >= CFG_ROWS) {
         emu_line(r - CFG_ROWS, line);
         return;
@@ -3883,8 +3888,13 @@ static void reset_all_settings(void) {
     xs_log("settings: reset to defaults (custom categories, folders, hidden apps kept)");
 }
 
+static void notif_open(const char *why);
 /* X on an in-place XMB Settings row */
 static void cfg_activate(int r) {
+    if (r == 25) { /* Notifications & Downloads: Sony's status bar back, its panel a tap away; O returns */
+        notif_open("XMB Settings > Notifications & Downloads");
+        return;
+    }
     if (r >= CFG_GROUP0) { /* a group: its list, in place */
         s_cfg_group = (r - CFG_GROUP0) % NGROUPS;
         rebuild_flist();
