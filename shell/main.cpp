@@ -6655,6 +6655,19 @@ static void ovr_apply(void) {
     if (app < 0 || app >= s_app_count) return;
     s_ovr_app = -1;
     const char *id = s_apps[app].id;
+    /* build 245: a refused pick wiped the last good one's wide card; now nothing is touched */
+    uint8_t hd[24];
+    int w = 0, h = 0;
+    SceUID fd = s_ovr_src[0] ? sceIoOpen(s_ovr_src, SCE_O_RDONLY, 0) : -1;
+    if (fd >= 0) {
+        if (sceIoRead(fd, hd, 24) == 24 && hd[1] == 'P' && hd[2] == 'N' && hd[3] == 'G')
+            w = hd[16] << 24 | hd[17] << 16 | hd[18] << 8 | hd[19], h = hd[20] << 24 | hd[21] << 16 | hd[22] << 8 | hd[23];
+        sceIoClose(fd);
+    }
+    if (s_ovr_src[0] && (w <= 0 || h <= 0 || w > 512 || h > 512 || w * h > 320 * 320)) {
+        xs_log("custom icon: %s refused (%d x %d; PNG up to 320 x 320, or as many pixels, e.g. 320 x 176)", s_ovr_src, w, h);
+        return;
+    }
     char p[96];
     static const char *const k_old[5] = {"%s_round64e.png", "%s_round64e.gxt", "%s_xmb80i.png", "%s_xmb80i.gxt", "%s_nocard"};
     for (int k = 0; k < 5; k++) {
@@ -6672,18 +6685,6 @@ static void ovr_apply(void) {
     if (!s_ovr_src[0]) {
         sceIoRemove(dst);
         xs_log("custom icon: %s back to its own icon", id);
-        return;
-    }
-    uint8_t hd[24];
-    int w = 0, h = 0;
-    SceUID fd = sceIoOpen(s_ovr_src, SCE_O_RDONLY, 0);
-    if (fd >= 0) {
-        if (sceIoRead(fd, hd, 24) == 24 && hd[1] == 'P' && hd[2] == 'N' && hd[3] == 'G')
-            w = hd[16] << 24 | hd[17] << 16 | hd[18] << 8 | hd[19], h = hd[20] << 24 | hd[21] << 16 | hd[22] << 8 | hd[23];
-        sceIoClose(fd);
-    }
-    if (w <= 0 || h <= 0 || w > 512 || h > 512 || w * h > 320 * 320) {
-        xs_log("custom icon: %s refused (%d x %d; PNG up to 320 x 320, or as many pixels, e.g. 320 x 176)", s_ovr_src, w, h);
         return;
     }
     uint64_t t0 = now_us();
