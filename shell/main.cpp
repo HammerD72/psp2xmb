@@ -6621,12 +6621,12 @@ static int card_convert(int app, int ps1) {
 /* ---------- cache thread: converts every app's icon and background once ---------- */
 
 static void icon_cache_name_png(int app, char *out, int size);
-/* user (test): game icons and cards as uncompressed gxt next to their PNG, so the
- * list copies the pixels instead of unpacking a PNG (test8: 5-6 ms worst frames) */
+/* user: gxt only for Sony's apps and the categories; game icons and cards
+ * load from their own PNGs (the zero-decode gxt copies, dcf3b4b, are not read) */
 static void icon_cache_name(int app, char *out, int size) {
+    static int logged;
+    if (!logged++) xs_log("icons: game icons and cards load from their PNGs (gxt only for Sony's apps)");
     icon_cache_name_png(app, out, size);
-    int n = sceClibStrnlen(out, size);
-    if (!s_gxt_bad && !sys_ps3_name(app) && n > 4 && !sceClibMemcmp(out + n - 4, ".png", 4)) sceClibMemcpy(out + n - 4, ".gxt", 4);
 }
 static void icon_cache_name_png(int app, char *out, int size) {
     if (sys_ps3_name(app)) sceClibSnprintf(out, size, "%s_ps3.gxt", s_apps[app].id); /* user: Sony's apps = their PS3 icon, as Sony does: a 64 px DXT5 gxt (4 KB), both styles, no circle, no card */
