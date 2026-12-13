@@ -1990,6 +1990,26 @@ static void layout_items(void) {
         if (p < 1.0f) {
             sw_m = sw_from * (1.0f - p);
             list_meta(sw_m, sw_m); /* the old label fades out with its list */
+            /* user (icons slow on a switch): while the old list fades, the
+             * prefetch thread already reads the new category's icon files,
+             * selected row first, then the rows below, then the one above */
+            int asked = 0;
+            for (int kk = 0; kk < ITEM_SLOTS && asked < ICON_PF; kk++) {
+                int pos = kk < ITEM_SLOTS - ITEMS_ABOVE ? s_item + kk : s_item - (kk - (ITEM_SLOTS - ITEMS_ABOVE) + 1);
+                int a = cur_entry(pos);
+                if (a < 0 || a >= MAX_APPS || icon_bad(a)) continue;
+                int held = 0;
+                for (int j = 0; s_icon_surf && j < ICON_CACHE && !held; j++) held = s_icon_app[j] == a && s_icon_surf[j].get();
+                if (held) continue;
+                char cache[32];
+                icon_cache_name(a, cache, sizeof cache);
+                uint8_t *pb = NULL;
+                int ps = 0;
+                pf_take(a, cache, &pb, &ps, 0);
+                asked++;
+            }
+            static int pf_logged;
+            if (asked && !pf_logged++) xs_log("category switch: %d icon files read during the %d ms fade-out", asked, SW_OUT_US / 1000);
             return; /* old rows stay bound and where they were */
         }
         sw_cat = s_selected, sw_phase = 2, sw_t = tnow, sw_m = 0.0f;
