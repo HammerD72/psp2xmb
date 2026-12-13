@@ -1950,7 +1950,7 @@ static void layout_items(void) {
     }
     /* user (icons slow on a category switch): from the press to the last
      * row's icon of the new category, the first 12 switches a session */
-    static uint64_t sw_press;
+    static uint64_t sw_press, sw_last; /* sw_last: the last switch's press, kept after the timing line */
     static unsigned sw_loads0, sw_hits0;
     static int sw_logs;
     if (sw_press && drawn_cat == s_selected && !s_open_folder) {
@@ -1982,7 +1982,7 @@ static void layout_items(void) {
         if (sw_phase != 1) {
             sw_phase = 1, sw_t = tnow, sw_from = sw_m;
             sw_dir = cat_vpos(s_selected) > cat_vpos(sw_cat) ? 1.0f : -1.0f;
-            sw_press = tnow, sw_loads0 = s_icon_loads, sw_hits0 = s_pf_hits;
+            sw_press = sw_last = tnow, sw_loads0 = s_icon_loads, sw_hits0 = s_pf_hits;
             static int logged;
             if (!logged++) xs_log("category switch: fade out %d ms, slide+fade in %d ms", SW_OUT_US / 1000, SW_IN_US / 1000);
         }
@@ -2162,7 +2162,12 @@ static void layout_items(void) {
         if (ic) {
             float fi = 1.0f;
             if (fade_t[k]) {
-                fi = (float)(tnow - fade_t[k]) / 150000.0f;
+                /* user (icons slow on a switch): the new list already fades in, so
+                 * an icon there within 0.5 s of the press fades 60 ms, not 150 */
+                unsigned flen = sw_last && fade_t[k] - sw_last < 500000 ? 60000 : 150000;
+                static int short_logged;
+                if (flen < 150000 && !short_logged++) xs_log("icons: after a category switch, icons fade in 60 ms (150 ms otherwise)");
+                fi = (float)(tnow - fade_t[k]) / (float)flen;
                 if (fi >= 1.0f) fi = 1.0f, fade_t[k] = 0;
                 else fading = 1;
             }
