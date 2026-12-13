@@ -6480,6 +6480,9 @@ static int card_convert(int app, int ps1) {
     char no[64]; /* test9: OPBA00001 retried on every pass (failed 1 -> 5): an empty marker, tried once */
     sceClibSnprintf(no, sizeof no, CACHE_DIR "%s_nocard", s_apps[app].id);
     if (sceIoGetstat(no, &st) >= 0) return 0;
+    char wc[64]; /* build 244: a PS1 game's wide custom picture was dropped for the case */
+    sceClibSnprintf(wc, sizeof wc, OVR_DIR "%s_card.png", s_apps[app].id);
+    if (ps1 && sceIoGetstat(wc, &st) >= 0) ps1 = 0, xs_log("cards: %s PS1 with a wide custom picture: the full card", s_apps[app].id);
     if (ps1) { /* user: PS1 games in PS3 Style exactly as in Vita Style: the game's case icon, uncut, no card */
         char ic[64];
         sceClibSnprintf(ic, sizeof ic, CACHE_DIR "%s_round64e.png", s_apps[app].id);
@@ -6621,7 +6624,9 @@ static void cache_done_save(void) {
 }
 /* cache thread: the pick made into OVR_DIR/<id>.png (128x128, fitted, see-through
  * edges), the app's old icon and card dropped so this pass makes them again.
- * Over 512x512 is refused before decoding (test10: a big PNG's decode is MBs). */
+ * Over 320x320 worth of pixels (or a side over 512) is refused before decoding:
+ * build 244, a 500x500 pick took the paf heap from 2296 to 1316 KB (the whole
+ * image is inflated at once, 4 bytes a pixel). 320x320 is ~400 KB. */
 /* s_ovr_src fitted inside bw x bh (never stretched) and written to dst;
  * pad: centred on a see-through bw x bh canvas, else just the fitted size */
 static int ovr_fit(const char *dst, int bw, int bh, int pad) {
@@ -6677,8 +6682,8 @@ static void ovr_apply(void) {
             w = hd[16] << 24 | hd[17] << 16 | hd[18] << 8 | hd[19], h = hd[20] << 24 | hd[21] << 16 | hd[22] << 8 | hd[23];
         sceIoClose(fd);
     }
-    if (w <= 0 || h <= 0 || w > 512 || h > 512) {
-        xs_log("custom icon: %s refused (%d x %d; PNG up to 512 x 512)", s_ovr_src, w, h);
+    if (w <= 0 || h <= 0 || w > 512 || h > 512 || w * h > 320 * 320) {
+        xs_log("custom icon: %s refused (%d x %d; PNG up to 320 x 320, or as many pixels, e.g. 320 x 176)", s_ovr_src, w, h);
         return;
     }
     uint64_t t0 = now_us();
