@@ -1621,12 +1621,12 @@ static graph::SurfacePool *surface_pool(void);
 /* Icon prefetch (user: scroll stutter; p27 log: a frame with an icon load
  * took 15-28 ms, the rest ~0.1 ms). A small thread reads the cached icon
  * file into the paf heap; the main thread then decodes it from memory
- * (paf MemFile), so the card read is never on the UI thread. 4 slots,
+ * (paf MemFile), so the card read is never on the UI thread. 8 slots,
  * made on first use (paf heap, ~1 KB + the files while in flight). */
 static int s_theme_loaded; /* theme icons done: threads may start (rule 6) */
 enum { PF_FREE, PF_WANT, PF_READY, PF_FAIL };
 struct IconPf { volatile int state; int app; uint64_t t; uint8_t *buf; int size; char path[96]; };
-#define ICON_PF 4
+#define ICON_PF 8 /* user (icons slow on a category switch): a screen of 9 rows in two rounds, not three; +64 KB of paf heap at most while 4 more files are in flight */
 static IconPf *s_pf;
 static volatile int s_pf_thread; /* 0 none, 1 running */
 static unsigned s_pf_hits, s_pf_direct;
@@ -1666,7 +1666,7 @@ static int pf_take(int app, const char *cache, uint8_t **buf, int *size, int tak
         SceUID t = sceKernelCreateThread("psp2xmb_iconpf", pf_thread, 0xA0, 0x2000, 0, 0, NULL);
         s_tid_pf = t;
         s_pf_thread = t >= 0 && sceKernelStartThread(t, 0, NULL) >= 0 ? 1 : -1;
-        xs_log("icons: prefetch thread %s (0x%08X), icon files read off the UI thread", s_pf_thread > 0 ? "started" : "failed", t);
+        xs_log("icons: prefetch thread %s (0x%08X), icon files read off the UI thread, %d at a time", s_pf_thread > 0 ? "started" : "failed", t, ICON_PF);
     }
     if (s_pf_thread < 0) return -1;
     int fr = -1;
@@ -1948,6 +1948,22 @@ static void layout_items(void) {
                    s_icon_loads - loads0, s_pf_hits, s_cache_skipped ? "skipped" : s_cache_done ? "done" : "still running");
         }
     }
+    /* user (icons slow on a category switch): from the press to the last
+     * row's icon of the new category, the first 12 switches a session */
+    static uint64_t sw_press, sw_last; /* sw_last: the last switch's press, kept after the timing line */
+    static unsigned sw_loads0, sw_hits0;
+    static int sw_logs;
+    if (sw_press && drawn_cat == s_selected && !s_open_folder) {
+        int rows = 0, waiting = 0;
+        for (int k = 0; k < ITEM_SLOTS; k++)
+            if (bound[k] >= 0 && bound[k] < MAX_APPS) rows++, waiting += !icon_ok[k];
+        if (!waiting) {
+            if (rows && sw_logs++ < 12)
+                xs_log("category switch: icons done %u ms after the press (%d rows, %u loads, %u prefetched)",
+                       (unsigned)((tnow - sw_press) / 1000), rows, s_icon_loads - sw_loads0, s_pf_hits - sw_hits0);
+            sw_press = 0;
+        }
+    }
     /* #11, PS3 category switch (video 0:52.3): the old list fades out
      * (SW_OUT_US), then the new one fades in sliding from the side it came
      * from (SW_IN_US). It swapped in one frame. Same widgets, meta alpha only. */
@@ -1966,6 +1982,7 @@ static void layout_items(void) {
         if (sw_phase != 1) {
             sw_phase = 1, sw_t = tnow, sw_from = sw_m;
             sw_dir = cat_vpos(s_selected) > cat_vpos(sw_cat) ? 1.0f : -1.0f;
+            sw_press = sw_last = tnow, sw_loads0 = s_icon_loads, sw_hits0 = s_pf_hits;
             static int logged;
             if (!logged++) xs_log("category switch: fade out %d ms, slide+fade in %d ms", SW_OUT_US / 1000, SW_IN_US / 1000);
         }
@@ -1973,6 +1990,26 @@ static void layout_items(void) {
         if (p < 1.0f) {
             sw_m = sw_from * (1.0f - p);
             list_meta(sw_m, sw_m); /* the old label fades out with its list */
+            /* user (icons slow on a switch): while the old list fades, the
+             * prefetch thread already reads the new category's icon files,
+             * selected row first, then the rows below, then the one above */
+            int asked = 0;
+            for (int kk = 0; kk < ITEM_SLOTS && asked < ICON_PF; kk++) {
+                int pos = kk < ITEM_SLOTS - ITEMS_ABOVE ? s_item + kk : s_item - (kk - (ITEM_SLOTS - ITEMS_ABOVE) + 1);
+                int a = cur_entry(pos);
+                if (a < 0 || a >= MAX_APPS || icon_bad(a)) continue;
+                int held = 0;
+                for (int j = 0; s_icon_surf && j < ICON_CACHE && !held; j++) held = s_icon_app[j] == a && s_icon_surf[j].get();
+                if (held) continue;
+                char cache[32];
+                icon_cache_name(a, cache, sizeof cache);
+                uint8_t *pb = NULL;
+                int ps = 0;
+                pf_take(a, cache, &pb, &ps, 0);
+                asked++;
+            }
+            static int pf_logged;
+            if (asked && !pf_logged++) xs_log("category switch: %d icon files read during the %d ms fade-out", asked, SW_OUT_US / 1000);
             return; /* old rows stay bound and where they were */
         }
         sw_cat = s_selected, sw_phase = 2, sw_t = tnow, sw_m = 0.0f;
@@ -2125,7 +2162,12 @@ static void layout_items(void) {
         if (ic) {
             float fi = 1.0f;
             if (fade_t[k]) {
-                fi = (float)(tnow - fade_t[k]) / 150000.0f;
+                /* user (icons slow on a switch): the new list already fades in, so
+                 * an icon there within 0.5 s of the press fades 60 ms, not 150 */
+                unsigned flen = sw_last && fade_t[k] - sw_last < 500000 ? 60000 : 150000;
+                static int short_logged;
+                if (flen < 150000 && !short_logged++) xs_log("icons: after a category switch, icons fade in 60 ms (150 ms otherwise)");
+                fi = (float)(tnow - fade_t[k]) / (float)flen;
                 if (fi >= 1.0f) fi = 1.0f, fade_t[k] = 0;
                 else fading = 1;
             }
