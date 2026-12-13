@@ -83,7 +83,7 @@ int module_start(SceSize args, const void *argp) {
     (void)args;
     (void)argp;
     xs_log_new_session();
-    xs_log("######## psp2xmb 0.2.1 start ########");
+    xs_log("######## psp2xmb 0.2.2 start ########");
     SceUID g = sceIoOpen(GUARD_PATH, SCE_O_RDONLY, 0);
     if (g >= 0) {
         sceIoClose(g);
