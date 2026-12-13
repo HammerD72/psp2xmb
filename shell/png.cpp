@@ -11,6 +11,8 @@
 
 #include "png.h"
 
+extern "C" void xs_heap_sample(void); /* main.cpp: paf heap low-water mark */
+
 using namespace paf;
 
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
@@ -121,6 +123,7 @@ uint8_t *png_decode_rgba(const uint8_t *data, int len, int *w_out, int *h_out, i
     uint8_t *z = (uint8_t *)sce_paf_malloc(idat_total);
     uint8_t *raw = (uint8_t *)sce_paf_malloc(raw_size);
     uint8_t *out = (uint8_t *)sce_paf_malloc(ow * oh * 4);
+    xs_heap_sample(); /* the decode's peak: file, packed data, every row and the pixels at once */
     if (!z || !raw || !out) goto fail;
     {
         int zp = 0;
@@ -206,6 +209,29 @@ fail:
     if (raw) sce_paf_free(raw);
     if (out) sce_paf_free(out);
     return NULL;
+}
+
+/* Each output pixel averages its source box (at least 1 pixel), colour
+ * weighted by alpha so transparent pixels leave no dark fringe. */
+void rgba_resize(const uint8_t *src, int sw, int sh, uint8_t *dst, int dw, int dh) {
+    for (int y = 0; y < dh; y++) {
+        int y0 = y * sh / dh, y1 = (y + 1) * sh / dh;
+        if (y1 <= y0) y1 = y0 + 1;
+        for (int x = 0; x < dw; x++) {
+            int x0 = x * sw / dw, x1 = (x + 1) * sw / dw;
+            if (x1 <= x0) x1 = x0 + 1;
+            uint32_t r = 0, g = 0, b = 0, a = 0, n = 0;
+            for (int yy = y0; yy < y1 && yy < sh; yy++)
+                for (int xx = x0; xx < x1 && xx < sw; xx++) {
+                    const uint8_t *p = src + (yy * sw + xx) * 4;
+                    r += p[0] * p[3], g += p[1] * p[3], b += p[2] * p[3], a += p[3], n++;
+                }
+            uint8_t *o = dst + (y * dw + x) * 4;
+            if (a) o[0] = (uint8_t)((r + a / 2) / a), o[1] = (uint8_t)((g + a / 2) / a), o[2] = (uint8_t)((b + a / 2) / a);
+            else o[0] = o[1] = o[2] = 0;
+            o[3] = n ? (uint8_t)((a + n / 2) / n) : 0;
+        }
+    }
 }
 
 /* ---------- writer ---------- */
@@ -361,6 +387,7 @@ int png_write_rgba(const char *path, const uint8_t *rgba, int w, int h) {
     int chunks = (zmax + IDAT_CHUNK - 1) / IDAT_CHUNK;
     int total = 8 + 25 + zmax + chunks * 12 + 12;
     uint8_t *f = (uint8_t *)sce_paf_malloc(total);
+    xs_heap_sample();
     if (!raw || !z || !f) {
         if (raw) sce_paf_free(raw);
         if (z) sce_paf_free(z);

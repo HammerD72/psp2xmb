@@ -73,7 +73,7 @@ static volatile int s_log_len, s_log_lock, s_log_dropped;
 static int s_log_verbose;
 static int log_important(const char *l) {
     static const char *const k[] = {"fail", "error", "crash", "cannot", "missing", "not loaded", "disabled",
-                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home"};
+                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:"};
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
         if (sceClibStrstr(l, k[i])) return 1;
     return 0;
@@ -133,9 +133,11 @@ static int log_thread(SceSize, void *) {
     return 0;
 }
 
+static SceUID s_tid_log = -1, s_tid_pf = -1; /* phase 1: stack use line */
 static void start_log_thread(void) {
     char *a = (char *)sce_paf_malloc(LOG_RING), *b = (char *)sce_paf_malloc(LOG_RING);
     SceUID t = a && b ? sceKernelCreateThread("psp2xmb_log", log_thread, 0xA0, 0x2000, 0, 0, NULL) : -1;
+    s_tid_log = t;
     if (t < 0) {
         if (a) sce_paf_free(a);
         if (b) sce_paf_free(b);
@@ -169,6 +171,7 @@ static ui::Scene *s_page;
                       (indices stay put: categories.txt stores them) */
 #define NCAT 12 /* + 4 custom category slots (8..11), stored as '0' + index */
 static ui::Widget *s_cat[NCAT];
+static intrusive_ptr<graph::Surface> *s_cat_lo; /* the rco's 64 px category textures, NCAT_FIXED of them (cat_hd_update) */
 static ui::Text *s_label;
 static ui::Widget *volatile s_home; /* SceShell's home scene */
 static int s_bubbles_hidden;
@@ -202,6 +205,9 @@ static int s_vol_level = 2; /* XMB Settings "Sound volume": 0 low, 1 mid, 2 high
 static int s_bat_on = 1;   /* XMB Settings "Battery %" next to the clock */
 static int s_clock_force;  /* redraw the clock line now */
 static int s_idle_opt = 1; /* XMB Settings "Idle dim": index into k_idle_s */
+static int s_la_skip; /* XMB Settings > Display > X button (user): 1 = X starts games and apps directly, no LiveArea */
+static int s_icon_card = 1; /* XMB Settings > Display > Icon style (user): 1 = XMB Style (default): every app an 80x45 card; 0 = Vita Style, exactly as main */
+static int s_oled; /* XMB Settings > Display > OLED care (user, PCH-1000 burn-in): clock drifts and fades, Idle dim never Off */
 static const int k_idle_s[5] = {0, 30, 60, 300, 600};
 static const char *const k_idle_name[5] = {"Off", "30 seconds", "1 minute", "5 minutes", "10 minutes"};
 
@@ -374,7 +380,7 @@ static int s_opt_open; /* the Options / XMB Settings panel is up */
 
 /* ---------- Game: installed apps (ux0:app) ---------- */
 
-#define MAX_APPS 448 /* p28: 160 ROMs filled the old 256 with ~46 apps; +~105 KB paf heap (App ~550 B) */
+#define MAX_APPS 1536 /* issue #3: a 1 TB card ran past 448 (Settings empty); only what is found is allocated (s_app_cap). Was 448; p28: 160 ROMs filled the old 256 with ~46 apps; +~105 KB paf heap (App ~550 B) */
 #define ITEM_SLOTS 9 /* 1 above the bar, the selected one, 7 below */
 #define ITEMS_ABOVE 1 /* a 2nd one would sit under the Vita's status bar */
 struct App {
@@ -383,7 +389,7 @@ struct App {
     char system;  /* from vs0:app (system app) */
     char user_cat; /* category the user moved it to, or -1 */
     char hidden;   /* hidden by the user (Options > Hide) */
-    char icon_failed, bg_failed; /* don't retry images that won't load */
+    char icon_failed, bg_failed, card_failed; /* don't retry images that won't load */
     wchar_t stitle[64]; /* short title: the bubble's label */
     char version[8];    /* APP_VER */
     int played;         /* order of last use (higher = more recent), 0 = never */
@@ -392,6 +398,8 @@ struct App {
 };
 static App *s_apps;
 static int s_app_count;
+static int s_vs0_dirs = -1;
+static int s_app_cap; /* phase 1: s_apps holds this many (what was found + room), not always MAX_APPS (448 x 284 B = 124 KB) */
 /* ROMs from ux0:roms (XMB Settings > ROMs, off by default): system 3 entries
  * in Emulators, started in RetroArch (RETROVITA) with the core picked by the
  * ROM's folder or extension. Paths kept apart: s_rom_path[s_rom_of[app]] */
@@ -401,7 +409,7 @@ static int s_roms_rescan; /* ROMs toggled: lists again on leaving XMB Settings *
 #define ROM_PATH 160 /* "ux0:/roms/Nintendo - Game Boy Advance/<No-Intro name>.zip" */
 static char (*s_rom_path)[ROM_PATH];
 static short s_rom_core[MAX_ROMS];
-static short s_rom_of[MAX_APPS];
+static short *s_rom_of; /* s_app_cap entries, with s_apps */
 static int s_item; /* selected position in the current category's list */
 static short *s_list[NCAT];    /* per category: app indices, sorted by title */
 static int s_list_n[NCAT];
@@ -414,7 +422,7 @@ static int s_lists_gen;        /* bumped whenever the lists are rebuilt */
  * call load_state() again (it reads the assignments by title ID). */
 #define MAX_FOLDERS 16
 #define FOLDER_NAME 32
-static uint8_t s_folder_id[MAX_APPS];
+static uint8_t *s_folder_id; /* s_app_cap entries, with s_apps */
 static uint8_t s_folder_cat[MAX_FOLDERS];
 static char s_folder_name[MAX_FOLDERS][FOLDER_NAME]; /* "" = slot unused */
 
@@ -433,7 +441,7 @@ static int s_icon_set; /* XMB Settings > Theme > Icons: 0 the built-in PS3 icons
 static void load_theme_icons(void);
 static void cat_hd_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
-#define CFG_ROWS 22 /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
+#define CFG_ROWS 25 /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
 #define ROM_CONSOLES 30 /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
 #define EMU_LEN 24 /* "@mednafen_pce_fast" (Emu4Vita++ core) + NUL */
 /* with ROMs shown, one "<console> emulator" row per console follows */
@@ -632,7 +640,7 @@ static int homebrew_cat(const char *id, const wchar_t *t) {
     return 4; /* Game */
 }
 
-static void scan_dir(const char *base, int system, Scratch &sfo) {
+static void scan_dir(const char *base, int system, Scratch &sfo, int limit) {
     SceUID d = sceIoDopen(base);
     if (d < 0) {
         xs_log("apps: cannot open %s 0x%08X", base, d);
@@ -640,7 +648,7 @@ static void scan_dir(const char *base, int system, Scratch &sfo) {
     }
     SceIoDirent e;
     int added = 0;
-    while (s_app_count < MAX_APPS) {
+    while (s_app_count < limit) {
         sce_paf_memset(&e, 0, sizeof e);
         if (sceIoDread(d, &e) <= 0) break;
         if (!SCE_S_ISDIR(e.d_stat.st_mode) || sceClibStrnlen(e.d_name, 256) != 9) {
@@ -706,6 +714,31 @@ static void load_user_cats(void) {
         l = *e ? e + 1 : e;
     }
     xs_log("categories.txt: %d apps placed", applied);
+}
+
+/* user: own names, ux0:data/psp2xmb/names.txt, one line per app:
+ * "<TITLEID>=<name>" (UTF-8, e.g. PSPEMU007=Policenauts). Read with
+ * categories.txt in the same scan; apps.bin keeps the real titles. */
+#define NAMES_PATH "ux0:data/psp2xmb/names.txt"
+static void load_names(void) {
+    Scratch s(8192);
+    if (!s.p || read_file(NAMES_PATH, s) <= 0) return;
+    int applied = 0;
+    for (char *l = s.p; *l;) {
+        char *e = l;
+        while (*e && *e != '\n') e++;
+        char *end = e;
+        while (end > l && (end[-1] == '\r' || end[-1] == ' ')) end--;
+        if (end - l >= 11 && l[9] == '=')
+            for (int i = 0; i < s_app_count; i++)
+                if (s_apps[i].system != 3 && sceClibMemcmp(s_apps[i].id, l, 9) == 0) {
+                    utf8_to_w(l + 10, (int)(end - l - 10), s_apps[i].title, 64);
+                    applied++;
+                    break;
+                }
+        l = *e ? e + 1 : e;
+    }
+    xs_log("names.txt: %d apps renamed", applied);
 }
 
 /* writes every moved app; lines for apps not installed right now are kept */
@@ -810,7 +843,9 @@ static void dump_apps(void) {
 static void rebuild_flist(void) {
     s_flist_n = 0;
     if (!s_open_folder) return;
-    if (!s_flist) s_flist = (short *)sce_paf_malloc(sizeof(short) * MAX_APPS);
+    static int fcap;
+    if (s_flist && fcap != s_app_cap) sce_paf_free(s_flist), s_flist = NULL; /* the app room grew */
+    if (!s_flist) s_flist = (short *)sce_paf_malloc(sizeof(short) * (s_app_cap + 48)), fcap = s_app_cap;
     if (!s_flist) return;
     if (s_open_folder == FOLDER_CFG) {
         short rows[48];
@@ -830,8 +865,12 @@ static void rebuild_flist(void) {
 }
 
 static void build_lists(void) {
+    static int lcap;
+    for (int c = 0; c < NCAT && lcap != s_app_cap; c++)
+        if (s_list[c]) sce_paf_free(s_list[c]), s_list[c] = NULL; /* the app room grew: sized to it, not 448 */
+    lcap = s_app_cap;
     for (int c = 0; c < NCAT; c++) {
-        if (!s_list[c] && cat_exists(c)) s_list[c] = (short *)sce_paf_malloc(sizeof(short) * (MAX_APPS + MAX_FOLDERS));
+        if (!s_list[c] && cat_exists(c)) s_list[c] = (short *)sce_paf_malloc(sizeof(short) * (s_app_cap + MAX_FOLDERS + 2));
         s_list_n[c] = 0;
     }
     for (int i = 0; i < s_app_count; i++) {
@@ -975,14 +1014,14 @@ static int cfg_reset_row(void) { return cfg_rows() - 1; }
 enum { G_THEME, G_CATS, G_DISPLAY, G_SOUND, G_ROMS, NGROUPS };
 static const wchar_t *const k_grp_name[NGROUPS] = {L"Theme", L"Categories", L"Display", L"Sound", L"ROMs & Emulators"};
 static int cfg_group_rows(int g, short *out) {
-    static const signed char rows[NGROUPS][5] = {
-        {1, 18, 20, -1},      /* Wave colour, Wave on/off, Icons */
+    static const signed char rows[NGROUPS][8] = {
+        {1, 20, -1},          /* Wave colour, Icons (Wave on/off removed: user, test10, it never worked) */
         {0, 14, 2, 16, -1},   /* Start in, Arrange, Show / Hide, Custom categories */
-        {10, 19, 12, 13, 21}, /* Sort, Game info line, Battery, Idle dim, Debug log */
+        {10, 19, 12, 13, 23, 24, 22, 21}, /* Sort, Game info line, Battery, Idle dim, X button, Icon style, OLED care, Debug log */
         {9, 11, -1},          /* Sounds, Volume */
         {15, -1}};            /* ROMs, then one emulator row per console */
     int n = 0;
-    for (int i = 0; i < 5 && rows[g][i] >= 0; i++) out[n++] = (short)rows[g][i];
+    for (int i = 0; i < 8 && rows[g][i] >= 0; i++) out[n++] = (short)rows[g][i];
     if (g == G_ROMS && s_roms_on) {
         int any = 0;
         for (int c = 0; c < ROM_CONSOLES; c++) any |= s_rom_seen[c] > 0;
@@ -1036,6 +1075,10 @@ static void save_settings(void);
  * freed on close), never per draw */
 #define EMU_MAX 12
 static char (*s_emu_opts)[EMU_LEN];
+#define ICON_OPTS 32
+#define ICON_NAME 48
+static char (*s_icon_opts)[ICON_NAME]; /* Change Icon: the PNGs in CUSTOM_DIR, while the panel is open */
+static int s_icon_opt_n;
 static int s_emu_n, s_emu_console;
 static short *s_sel_opts; /* the Select button list while it is open (paf heap) */
 static int s_sel_n;
@@ -1137,7 +1180,7 @@ static int rom_core(const char *folder, const char *file) {
 static int s_rom_n;
 static int s_rom_off_skipped;
 static void add_rom(const char *dir, const char *folder, const char *file) {
-    if (s_rom_n >= MAX_ROMS || s_app_count >= MAX_APPS - 1) return;
+    if (s_rom_n >= MAX_ROMS || s_app_count >= s_app_cap - 1) return;
     int core = rom_core(folder, file);
     if (core < 0) return;
     s_rom_seen[core]++;
@@ -1162,7 +1205,7 @@ static void add_rom(const char *dir, const char *folder, const char *file) {
     a->system = 3;
     a->cat = 7; /* Emulators */
     a->user_cat = -1;
-    a->icon_failed = a->bg_failed = 1; /* the placeholder icon */
+    a->icon_failed = a->bg_failed = a->card_failed = 1; /* the placeholder icon */
     s_rom_of[i] = (short)k;
 }
 static void scan_roms(void) {
@@ -1238,20 +1281,122 @@ static void scan_roms(void) {
     }
 }
 static void icons_boot_check(void);
+/* user (faster boot): the scanned apps saved in apps.bin, keyed on every
+ * ux0:app folder's name and modified time; while nothing was installed,
+ * updated or removed, boot reads that one file instead of 54 param.sfo files */
+#define APPS_CACHE "ux0:data/psp2xmb/apps.bin"
+#define APPS_CACHE_MAGIC 0x31505841u /* "AXP1" */
+static uint32_t apps_key(void) {
+    uint32_t h = 2166136261u;
+    SceUID d = sceIoDopen("ux0:app");
+    if (d < 0) return 0;
+    SceIoDirent e;
+    for (;;) {
+        sce_paf_memset(&e, 0, sizeof e);
+        if (sceIoDread(d, &e) <= 0) break;
+        const uint8_t *k[2] = {(const uint8_t *)e.d_name, (const uint8_t *)&e.d_stat.st_mtime};
+        int kn[2] = {(int)sceClibStrnlen(e.d_name, 256), (int)sizeof e.d_stat.st_mtime};
+        uint32_t x = 2166136261u; /* each entry hashed alone, then summed: the folder order doesn't matter */
+        for (int j = 0; j < 2; j++)
+            for (int i = 0; i < kn[j]; i++) x = (x ^ k[j][i]) * 16777619u;
+        h += x;
+    }
+    sceIoDclose(d);
+    return h ? h : 1;
+}
+static int apps_cache_load(uint32_t key) {
+    SceUID fd = sceIoOpen(APPS_CACHE, SCE_O_RDONLY, 0);
+    if (fd < 0) return 0;
+    uint32_t hd[4] = {0, 0, 0, 0}; /* magic, App size, key, count */
+    int ok = sceIoRead(fd, hd, sizeof hd) == (int)sizeof hd && hd[0] == APPS_CACHE_MAGIC && hd[1] == sizeof(App) && hd[2] == key &&
+             hd[3] > 0 && hd[3] <= (uint32_t)s_app_cap;
+    if (ok) ok = sceIoRead(fd, s_apps, (int)(hd[3] * sizeof(App))) == (int)(hd[3] * sizeof(App));
+    sceIoClose(fd);
+    s_app_count = ok ? (int)hd[3] : 0;
+    return ok;
+}
+static void apps_cache_save(uint32_t key) {
+    SceUID fd = sceIoOpen(APPS_CACHE, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd < 0) return;
+    uint32_t hd[4] = {APPS_CACHE_MAGIC, sizeof(App), key, (uint32_t)s_app_count};
+    sceIoWrite(fd, hd, sizeof hd);
+    sceIoWrite(fd, s_apps, (int)(s_app_count * sizeof(App)));
+    sceIoClose(fd);
+}
+/* user: a game deleted from the XMB is dropped from apps.bin by its title ID
+ * (no 300-400 ms param.sfo rescan); s_apps_key is the key apps.bin was saved under */
+static uint32_t s_apps_key;
+static char s_drop_id[12];
+static int apps_cache_drop(uint32_t key) {
+    if (!s_drop_id[0] || !key || !s_apps_key || !apps_cache_load(s_apps_key)) return 0;
+    int n = 0;
+    for (int i = 0; i < s_app_count; i++)
+        if (s_apps[i].system || sceClibStrncmp(s_apps[i].id, s_drop_id, 9)) {
+            if (n != i) s_apps[n] = s_apps[i];
+            n++;
+        }
+    if (n != s_app_count - 1) return s_app_count = 0, 0; /* not exactly one gone: scan */
+    s_app_count = n;
+    apps_cache_save(key);
+    return 1;
+}
 static void scan_apps(void) {
-    if (!s_apps) s_apps = (App *)sce_paf_malloc(sizeof(App) * MAX_APPS);
+    uint64_t t0 = now_us();
+    s_ux0_dirs = count_dirs("ux0:app");
+    { /* phase 1: room for what is there (+16 for installs before the next rescan), not 448 */
+        if (s_vs0_dirs < 0) s_vs0_dirs = count_dirs("vs0:app");
+        int vs0 = s_vs0_dirs;
+        int cap = (s_ux0_dirs > 0 ? s_ux0_dirs : 0) + (vs0 > 0 ? vs0 : 32) + (s_roms_on ? MAX_ROMS : 0) + 1 + 16;
+        if (cap > MAX_APPS) cap = MAX_APPS;
+        if (!s_apps || cap > s_app_cap) {
+            if (s_apps) sce_paf_free(s_apps);
+            s_apps = (App *)sce_paf_malloc(sizeof(App) * cap);
+            short *ro = (short *)sce_paf_malloc(sizeof(short) * cap); /* these two keep what they held: folders survive */
+            uint8_t *fi = (uint8_t *)sce_paf_malloc(cap);
+            if (ro) sceClibMemset(ro, 0, sizeof(short) * cap);
+            if (fi) sceClibMemset(fi, 0, cap);
+            if (ro && s_rom_of) sceClibMemcpy(ro, s_rom_of, sizeof(short) * s_app_cap);
+            if (fi && s_folder_id) sceClibMemcpy(fi, s_folder_id, s_app_cap);
+            if (s_rom_of) sce_paf_free(s_rom_of);
+            if (s_folder_id) sce_paf_free(s_folder_id);
+            s_rom_of = ro, s_folder_id = fi;
+            if (!ro || !fi) {
+                if (s_apps) sce_paf_free(s_apps);
+                s_apps = NULL;
+            }
+            s_app_cap = s_apps ? cap : 0;
+            xs_log("apps: room for %d (%d KB; %d ux0 + %d vs0 folders, limit %d)", s_app_cap, (int)((sizeof(App) + 3) * cap) >> 10, s_ux0_dirs, vs0, MAX_APPS);
+        }
+    }
     if (!s_apps) return;
     s_app_count = 0;
-    s_ux0_dirs = count_dirs("ux0:app");
-    {
+    uint32_t key = apps_key();
+    int dropped = apps_cache_drop(key);
+    s_drop_id[0] = 0;
+    if (dropped)
+        xs_log("apps: deleted game dropped from apps.bin (no rescan), %d left, %d ms", s_app_count, (int)((now_us() - t0) / 1000));
+    else if (key && apps_cache_load(key))
+        xs_log("apps: %d from apps.bin (nothing in ux0:app changed), %d ms", s_app_count, (int)((now_us() - t0) / 1000));
+    else {
         Scratch sfo(8192); /* param.sfo reads, freed after the scan */
         if (!sfo.p) return;
-        scan_dir("ux0:app", 0, sfo);
-        scan_dir("vs0:app", 1, sfo);
+        /* issue #3: 448+ games filled the list before vs0:app, Settings came up empty: Sony's apps and our entry keep their room */
+        int room = s_app_cap - (s_vs0_dirs > 0 ? s_vs0_dirs : 32) - 1;
+        scan_dir("ux0:app", 0, sfo, room);
+        if (s_app_count >= room) xs_log("apps: ux0:app stopped at %d of %d folders, room kept for vs0:app", s_app_count, s_ux0_dirs);
+        scan_dir("vs0:app", 1, sfo, s_app_cap);
+        if (key && s_app_count < s_app_cap) apps_cache_save(key);
+        else key = 0;
+        xs_log("apps: %d scanned from param.sfo, %d ms, saved to apps.bin", s_app_count, (int)((now_us() - t0) / 1000));
     }
+    s_apps_key = key;
     if (s_roms_on) scan_roms();
-    if (s_app_count >= MAX_APPS) xs_log("apps: list full at %d, some apps not shown", MAX_APPS);
-    if (s_app_count < MAX_APPS) {
+    else if (s_rom_path) { /* phase 1: ROMs turned off - their paths (56 KB) go, no ROM entry is left to use them */
+        sce_paf_free(s_rom_path), s_rom_path = NULL, s_rom_n = 0;
+        xs_log("roms: off, %d KB of ROM paths freed", (ROM_PATH * MAX_ROMS) >> 10);
+    }
+    if (s_app_count >= s_app_cap) xs_log("apps: list full at %d, some apps not shown", s_app_cap);
+    if (s_app_count < s_app_cap) {
         /* our own entry in Settings: the XMB's settings */
         App *a = &s_apps[s_app_count++];
         sce_paf_memset(a, 0, sizeof *a);
@@ -1262,6 +1407,7 @@ static void scan_apps(void) {
         a->user_cat = -1;
     }
     load_user_cats();
+    load_names();
     load_played();
     build_lists();
     icons_boot_check();
@@ -1300,13 +1446,16 @@ static void cfg_line(int r, wchar_t *line);
  * (tools/ps3_icons.py) when on the card, else the app's own icon. Looked up
  * once per app; a missing file is logged once. */
 static const char *const k_sys_ps3[][2] = {{"settings", "settings"}, {"friends", "friends"}, {"remote play", "remoteplay"},
-                                            {"ps4 link", "remoteplay"}, {"store", "store"}, {"message", "messages"}};
+                                            {"ps4 link", "remoteplay"}, {"store", "store"}, {"message", "messages"},
+                                            {"browser", "browser"}, {"photo", "photos"}, {"music", "music"}, {"video", "videos"},
+                                            {"calendar", "calendar"}, {"email", "email"}, {"troph", "trophies"}, {"welcome park", "welcomepark"},
+                                            {"near", "near"}, {"party", "party"}, {"content manager", "contentmanager"}}; /* user's picks (tools/ps3_icons.py SYS) */
 static int s_xmbset_icon = -1; /* cat_xmbsettings.png on the card (checked once) */
 static const char *sys_ps3_name(int app) {
     if (s_apps[app].system == 2) {
         if (s_xmbset_icon < 0) {
             SceIoStat st;
-            s_xmbset_icon = sceIoGetstat("ur0:data/psp2xmb/icons/cat_xmbsettings.png", &st) >= 0;
+            s_xmbset_icon = sceIoGetstat("ur0:data/psp2xmb/icons/cat_xmbsettings.gxt", &st) >= 0;
         }
         return s_xmbset_icon ? "xmbsettings" : NULL;
     }
@@ -1317,7 +1466,7 @@ static const char *sys_ps3_name(int app) {
             unsigned b = 1u << i;
             if (!(known & b)) {
                 char p[64];
-                sceClibSnprintf(p, sizeof p, "ur0:data/psp2xmb/icons/sys_%s.png", k_sys_ps3[i][1]);
+                sceClibSnprintf(p, sizeof p, "ur0:data/psp2xmb/icons/sys_%s.gxt", k_sys_ps3[i][1]);
                 SceIoStat st;
                 known |= b;
                 if (sceIoGetstat(p, &st) >= 0) have |= b;
@@ -1332,12 +1481,14 @@ static void icons_boot_check(void) {
     static int done;
     if (done++) return;
     static const char *const f[] = {"cat_xmbsettings", "sys_settings", "sys_friends", "sys_remoteplay", "sys_store", "sys_messages",
+                                    "sys_browser", "sys_photos", "sys_music", "sys_videos", "sys_calendar", "sys_email", "sys_trophies",
+                                    "sys_welcomepark", "sys_near", "sys_party", "sys_contentmanager",
                                     "cat_settings", "cat_photo", "cat_music", "cat_video", "cat_game", "cat_network", "cat_utilities", "cat_emulators"};
     char miss[200], p[64];
     int n = 0, k = 0;
     miss[0] = 0;
     for (unsigned i = 0; i < sizeof f / sizeof f[0]; i++) {
-        sceClibSnprintf(p, sizeof p, "ur0:data/psp2xmb/icons/%s.png", f[i]);
+        sceClibSnprintf(p, sizeof p, "ur0:data/psp2xmb/icons/%s.gxt", f[i]);
         SceIoStat st;
         if (sceIoGetstat(p, &st) >= 0) continue;
         k++;
@@ -1346,12 +1497,27 @@ static void icons_boot_check(void) {
     if (k) xs_log("icons: %d of %d PS3 icon files missing in ur0:data/psp2xmb/icons/, using built-in: %s", k, (int)(sizeof f / sizeof f[0]), miss);
     else xs_log("icons: all %d PS3 icon files found", (int)(sizeof f / sizeof f[0]));
 }
+/* user (v0.2): own icons. PNGs dropped in CUSTOM_DIR are offered by Triangle >
+ * Change Icon; the cache thread makes the pick a 128x128 PNG in OVR_DIR, which
+ * then stands in for the app's icon0 (list icon and PS3 Style card alike) */
+#define CUSTOM_DIR "ux0:data/psp2xmb/custom/"
+#define OVR_DIR "ux0:data/psp2xmb/override/"
+static volatile int s_ovr_app = -1;        /* app whose new icon the cache thread makes next */
+static char s_ovr_src[96];                 /* the picked PNG, "" = back to its own icon */
+static volatile int s_ovr_pending;         /* a pick waits for the cache thread */
+static volatile int s_ovr_refresh = -1;    /* app whose icon slot to drop once the pass is done */
+static int icon_override(int app, char *out, int size) {
+    sceClibSnprintf(out, size, OVR_DIR "%s.png", s_apps[app].id);
+    SceIoStat st;
+    return sceIoGetstat(out, &st) >= 0;
+}
 static void icon_src_path(int app, char *out, int size) {
     const char *ps3 = sys_ps3_name(app);
+    if (!ps3 && icon_override(app, out, size)) return; /* the user's own icon */
     if (ps3) {
         /* user: the XMB Settings row has its own icon (n48), the category the wrench */
-        if (s_apps[app].system == 2) sceClibSnprintf(out, size, "ur0:data/psp2xmb/icons/cat_xmbsettings.png");
-        else sceClibSnprintf(out, size, "ur0:data/psp2xmb/icons/sys_%s.png", ps3);
+        if (s_apps[app].system == 2) sceClibSnprintf(out, size, "ur0:data/psp2xmb/icons/cat_xmbsettings.gxt");
+        else sceClibSnprintf(out, size, "ur0:data/psp2xmb/icons/sys_%s.gxt", ps3);
         return;
     }
     sceClibSnprintf(out, size, "ur0:appmeta/%s/icon0.png", s_apps[app].id);
@@ -1378,14 +1544,16 @@ static const char *system_uri(const wchar_t *t) {
 }
 
 #define CAT_GAME 4
-#define ITEM_TEXT_X (SEL_X + 78.0f) /* item names: the same ~34 px right of the 88 px focus box */
+#define ITEM_TEXT_X (SEL_X + (s_icon_card ? 114.0f : 78.0f)) /* item names: the same ~34 px right of the 88 px focus box (cards: of the 160 px card) */
 #define ITEM_W 600.0f
 #define ITEM_SEL_Y PS3_Y(560.0f)        /* focus row: clear of the category label */
 /* row pitch at 1080p: the PS3 table's 80 left the 41 px boxes touching on
  * the Vita (user: "bubbles too close together") - 100 gives a ~9 px gap */
 #define ITEM_SPACING 100.0f
 #define ITEM_BELOW1_Y PS3_Y(560.0f + 87.0f + ITEM_SPACING) /* + ITEM_ACTIVE_PAD + ITEM_SPACING */
-#define ITEM_STEP (ITEM_SPACING * 544.0f / 1080.0f)
+#define ITEM_STEP (s_icon_card ? 58.0f : ITEM_SPACING * 544.0f / 1080.0f) /* cards: 45 px tall, 13 px apart */
+#define CARD_W 80.0f /* LiveArea Start cards: 80x45, 160x90 when selected (PS3 ICON0 at Vita size) */
+#define CARD_H 45.0f
 #define ITEM_ABOVE_Y PS3_Y(120.0f)      /* item-above-1, above the bar */
 #define ITEM_ICON_PX 80.0f
 /* PS3 layout_grid_table: a square box, 194/81 px at 1080p -> 97/41 at 544p.
@@ -1396,6 +1564,9 @@ static const char *system_uri(const wchar_t *t) {
 #define ITEM_TEXT_ACTIVE (34.0f / 30.0f)            /* ITEM_TEXT_ACTIVE_SIZE / ITEM_TEXT_SIZE */
 
 static intrusive_ptr<graph::Surface> load_cached(const char *cache_name);
+static int s_gxt_bad, s_gxt_ok; /* paf refused a zero-decode gxt icon (PNGs from then on) / loaded one fine */
+static void gxt_write_rgba(const char *png_path, const uint8_t *px, int w, int h);
+static uint8_t *read_whole(const char *path, int *len, int max);
 static void icon_cache_name(int app, char *out, int size);
 static void bg_cache_name(int app, char *out, int size);
 static volatile int s_cache_gen;  /* bumped by the cache thread after each finished file */
@@ -1405,7 +1576,7 @@ static volatile int s_cache_done; /* all apps processed */
  * keeps the ones around the selection. Zeroed memory is a valid empty
  * intrusive_ptr, so no constructors are needed. */
 #define CACHE_DIR "ux0:data/psp2xmb/cache/"
-#define ICON_CACHE 12 /* 64x64 icons, 16 KB each: the 9 rows on screen + 3 ahead. p41: 275 KB of the 512 KB pool free at boot with 8, ~210 KB with 12 */
+#define ICON_CACHE 10 /* 64x64 icons, 16 KB each: the 9 rows on screen + 1 ahead. p42 log: with 12, 47 KB of the 512 KB pool free while browsing (11 KB at worst), so 10 (user) */
 static int s_icon_app[ICON_CACHE];
 static int s_icon_gen[ICON_CACHE];
 static intrusive_ptr<graph::Surface> *s_icon_surf;
@@ -1482,7 +1653,9 @@ static int pf_thread(SceSize, void *) {
     return 0;
 }
 /* 1: the file is in memory (buf/size handed over), 0: wait, -1: load it directly */
-static int pf_take(int app, const char *cache, uint8_t **buf, int *size) {
+/* take = 0: only make sure the file is being read (rows coming on screen
+ * while the list moves); a finished read stays for the frame that decodes it */
+static int pf_take(int app, const char *cache, uint8_t **buf, int *size, int take = 1) {
     if (!s_theme_loaded) return -1; /* rule 6: no thread before the theme */
     if (!s_pf) {
         s_pf = (IconPf *)sce_paf_malloc(sizeof(IconPf) * ICON_PF);
@@ -1491,6 +1664,7 @@ static int pf_take(int app, const char *cache, uint8_t **buf, int *size) {
     }
     if (!s_pf_thread) {
         SceUID t = sceKernelCreateThread("psp2xmb_iconpf", pf_thread, 0xA0, 0x2000, 0, 0, NULL);
+        s_tid_pf = t;
         s_pf_thread = t >= 0 && sceKernelStartThread(t, 0, NULL) >= 0 ? 1 : -1;
         xs_log("icons: prefetch thread %s (0x%08X), icon files read off the UI thread", s_pf_thread > 0 ? "started" : "failed", t);
     }
@@ -1498,8 +1672,14 @@ static int pf_take(int app, const char *cache, uint8_t **buf, int *size) {
     int fr = -1;
     for (int i = 0; i < ICON_PF; i++) {
         IconPf *p = &s_pf[i];
+        if (p->state != PF_FREE && p->app == app && sceClibStrcmp(p->path + sizeof CACHE_DIR - 1, cache) != 0) {
+            if (p->state == PF_WANT) return 0; /* the other icon style's file, still being read */
+            if (p->buf) sce_paf_free(p->buf), p->buf = NULL;
+            p->state = PF_FREE; /* the other icon style's file: dropped */
+        }
         if (p->state != PF_FREE && p->app == app) {
             if (p->state == PF_READY) {
+                if (!take) return 0;
                 *buf = p->buf, *size = p->size, p->buf = NULL, p->state = PF_FREE;
                 s_pf_hits++;
                 return 1;
@@ -1529,8 +1709,14 @@ static int pf_take(int app, const char *cache, uint8_t **buf, int *size) {
 static intrusive_ptr<graph::Surface> load_png_mem(uint8_t *buf, int size);
 
 static unsigned s_rebinds; /* rows given a new entry (title + icon) */
+/* the failure flag of the icon kind shown now (cards: PS3 system icons stay icons) */
+static int icon_bad(int app) { return s_icon_card && !s_apps[app].card_failed && !sys_ps3_name(app) ? 0 : s_apps[app].icon_failed; } /* no card at all: the main icon's flag */
 static int s_icon_fresh; /* app_icon read this icon from the card just now */
 static unsigned s_icon_loads; /* icons decoded on this thread, ever */
+static uint64_t s_icons_first_t; /* the first screen of icons is up (0 again on each return home) */
+static uint64_t s_icons_t0;      /* when that screen's rows were first bound */
+static int s_icons_returns;      /* returns home so far (the timing line says which) */
+static int s_cache_skipped;
 static graph::Surface *app_icon(int app) {
     s_icon_fresh = 0;
     if (!s_icon_surf) {
@@ -1543,7 +1729,7 @@ static graph::Surface *app_icon(int app) {
     for (int i = 0; i < ICON_CACHE; i++) {
         if (s_icon_app[i] == app) {
             /* not converted yet when last tried: try again once the cache thread moved on */
-            if (s_icon_surf[i].get() || s_icon_gen[i] == s_cache_gen || s_apps[app].icon_failed) return s_icon_surf[i].get();
+            if (s_icon_surf[i].get() || s_icon_gen[i] == s_cache_gen || icon_bad(app)) return s_icon_surf[i].get();
             victim = i;
             far = 1 << 30;
             break;
@@ -1556,12 +1742,29 @@ static graph::Surface *app_icon(int app) {
     if (far < (1 << 30) && s_icon_app[victim] >= 0 && icon_distance(app) >= far) return NULL;
     char cache[32];
     icon_cache_name(app, cache, sizeof cache);
-    if (s_apps[app].icon_failed) s_icon_surf[victim] = intrusive_ptr<graph::Surface>();
+    if (icon_bad(app)) s_icon_surf[victim] = intrusive_ptr<graph::Surface>();
     else {
-        if (s_icon_budget <= 0) return NULL; /* next frame: the row stays pending */
+        if (s_icon_budget <= 0) { /* no decode this frame: start the file read now, so it is ready when one comes */
+            uint8_t *pb = NULL;
+            int ps = 0;
+            pf_take(app, cache, &pb, &ps, 0);
+            return NULL; /* next frame: the row stays pending */
+        }
         uint8_t *pbuf = NULL;
         int psize = 0, pf = pf_take(app, cache, &pbuf, &psize);
         if (pf == 0) return NULL; /* being read off the UI thread: next frame */
+        if (pf < 0 && !s_cache_done && s_pf_thread > 0) {
+            /* test3(2) log: the cache being rebuilt (39 icons) made every missing
+             * file fall back to a read here, 152 of them, 25-157 ms each with the
+             * card busy. Until the cache thread is done: wait for the next file
+             * it finishes and try the prefetch again, never read on this thread */
+            s_icon_surf[victim] = intrusive_ptr<graph::Surface>();
+            s_icon_gen[victim] = s_cache_gen;
+            s_icon_app[victim] = app;
+            static int waited;
+            if (!waited++) xs_log("icons: %s not converted yet, waiting for the cache thread (no read on the UI thread)", cache);
+            return NULL;
+        }
         s_icon_budget--;
         s_icon_surf[victim] = intrusive_ptr<graph::Surface>(); /* free the slot's old icon first */
         /* pool full (it holds about 13 icons after the theme): free the
@@ -1580,6 +1783,18 @@ static graph::Surface *app_icon(int app) {
         if (pf == 1) s_icon_surf[victim] = load_png_mem(pbuf, psize), sce_paf_free(pbuf);
         else s_icon_surf[victim] = load_cached(cache), s_pf_direct++;
         lt = now_us() - lt;
+        {
+            int cn = sceClibStrnlen(cache, sizeof cache);
+            int gx = !sys_ps3_name(app) && cn > 4 && !sceClibMemcmp(cache + cn - 4, ".gxt", 4);
+            if (gx && s_icon_surf[victim].get() && !s_gxt_ok++)
+                xs_log("icons: zero-decode gxt icons on (%s, %u us to load, %d x %d)", cache, (unsigned)lt, s_icon_surf[victim]->GetWidth(), s_icon_surf[victim]->GetHeight());
+            if (gx && !s_icon_surf[victim].get() && !s_gxt_ok && !s_gxt_bad) { /* paf refuses them: PNGs from now on */
+                s_gxt_bad = 1;
+                xs_log("icons: paf refused %s, PNG icons from now on", cache);
+                icon_cache_name(app, cache, sizeof cache);
+                s_icon_surf[victim] = load_cached(cache);
+            }
+        }
         static int slow;
         if (lt > 25000 && slow++ < 10) xs_log("icon %s: %u ms to load", cache, (unsigned)(lt / 1000));
         s_icon_fresh = s_icon_surf[victim].get() != NULL;
@@ -1600,7 +1815,16 @@ static graph::Surface *app_icon(int app) {
     }
     s_icon_gen[victim] = s_cache_gen;
     s_icon_app[victim] = app;
-    return s_icon_surf[victim].get();
+    graph::Surface *sv = s_icon_surf[victim].get();
+    s_icon_ar[victim] = sv && sv->GetHeight() > 0 ? (float)sv->GetWidth() / (float)sv->GetHeight() : 1.0f;
+    return sv;
+}
+/* Icon style changed: the cache empties and every row binds again (the rows
+ * drop their old textures then) */
+static void icons_restyle(void) {
+    if (s_icon_surf)
+        for (int i = 0; i < ICON_CACHE; i++) s_icon_surf[i] = intrusive_ptr<graph::Surface>(), s_icon_app[i] = -1;
+    s_cfg_dirty = 1;
 }
 
 
@@ -1627,7 +1851,12 @@ static void sub_line(int e, wchar_t *w) {
 }
 
 static int s_layout_gen; /* bumped when the page is opened again: redraw everything */
-static intrusive_ptr<graph::Surface> *s_folder_tex; /* the RCO folder texture, shared by every folder row */
+static intrusive_ptr<graph::Surface> *s_folder_tex; /* the RCO folder textures, shared by every folder row: [0] folder, [1] Game, [2] Emulators */
+static intrusive_ptr<graph::Surface> *folder_tex(void) { /* user: Games and Emulators folders have their own icon */
+    if (!s_folder_tex) return NULL;
+    int c = s_selected == CAT_GAME ? 1 : s_selected == CAT_EMULATORS ? 2 : 0;
+    return c && s_folder_tex[c].get() ? &s_folder_tex[c] : s_folder_tex;
+}
 static ui::Text *s_crumb; /* open folder's name */
 static ui::Widget *s_crumb_icon;
 static int s_crumb_cfg; /* the crumb shows XMB Settings' icon: back to the folder once it has faded */
@@ -1679,7 +1908,12 @@ static void layout_items(void) {
     /* one icon load per frame, none while the list scrolls; rows still
      * waiting retry here (texture only, no text relayout) */
     static float last_scroll = -1.0f;
-    s_icon_budget = fabs_(s_item_scroll - last_scroll) < 0.01f ? 1 : 0; /* settled or crawling in */
+    /* moving: one every other frame (p42: a decode is 2.5-6 ms of a 16 ms
+     * frame), so rows coming on screen get their icon during the scroll */
+    static unsigned parity;
+    s_icon_budget = fabs_(s_item_scroll - last_scroll) < 0.01f ? (s_gxt_ok && !s_gxt_bad ? 3 : 1) : (++parity & 1); /* still: 3 gxt icons a frame (~0.3 ms each), 1 PNG */
+    static int moving_logged;
+    if (!moving_logged && s_icon_budget && fabs_(s_item_scroll - last_scroll) >= 0.01f) moving_logged = 1, xs_log("scroll: icons load while the list moves (1 per 2 frames, file reads queued ahead)");
     /* just back home (switcher, an app): SceShell is still loading its own
      * pages and an icon read then took 442 ms (p16 log); wait 0.8 s */
     if (now_us() < s_icon_hold_until) s_icon_budget = 0;
@@ -1693,9 +1927,26 @@ static void layout_items(void) {
             intrusive_ptr<graph::Surface> p(surf, true);
             s_item_icons[k]->SetTexture(p);
             icon_ok[k] = 1;
+            fade_t[k] = tnow; /* PS3: a late icon fades in (150 ms), it doesn't pop */
             s_row_ar[k] = icon_aspect(a);
             drawn = -1.0f; /* re-lay this row with the icon's own shape */
-        } else if (s_apps[a].icon_failed) icon_ok[k] = 1; /* keeps the placeholder */
+        } else if (icon_bad(a)) icon_ok[k] = 1; /* keeps the placeholder */
+    }
+    /* user (slow icons after a reboot): how long the first screen of icons
+     * takes, from the first frame with rows bound to the last row's icon */
+    if (!s_icons_first_t) {
+        uint64_t &t0 = s_icons_t0;
+        static unsigned loads0;
+        int rows = 0, waiting = 0;
+        for (int k = 0; k < ITEM_SLOTS; k++)
+            if (bound[k] >= 0 && bound[k] < MAX_APPS) rows++, waiting += !icon_ok[k];
+        if (rows && !t0) t0 = tnow, loads0 = s_icon_loads;
+        if (t0 && !waiting) {
+            s_icons_first_t = tnow;
+            xs_log("icons: %s screen done in %u ms (%d rows, %u loads, %u prefetched; cache pass %s)", s_icons_returns ? "back home," : "first",
+                   (unsigned)((tnow - t0) / 1000), rows,
+                   s_icon_loads - loads0, s_pf_hits, s_cache_skipped ? "skipped" : s_cache_done ? "done" : "still running");
+        }
     }
     /* #11, PS3 category switch (video 0:52.3): the old list fades out
      * (SW_OUT_US), then the new one fades in sliding from the side it came
@@ -1778,6 +2029,10 @@ static void layout_items(void) {
             if (bound[k] != -1) {
                 if (t) t->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
                 if (ic) ic->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
+                /* test3(2) pool lines: a hidden row kept a 96 px category icon (36 KB, the
+                 * 43 KB-free dip) or evicted cards (28 KB): it holds the rco folder instead */
+                if (ic && s_folder_tex && s_folder_tex->get()) ic->SetTexture(*s_folder_tex);
+                icon_ok[k] = 0;
                 bound[k] = -1;
             }
             continue;
@@ -1804,7 +2059,7 @@ static void layout_items(void) {
                 w[q] = 0;
                 if (t) t->SetString(paf::wstring(w));
                 if (s_folder_tex && !s_folder_tex->get() && s_crumb_icon) s_crumb_icon->GetTexture(*s_folder_tex); /* loaded late? */
-                if (ic && s_folder_tex && s_folder_tex->get()) ic->SetTexture(*s_folder_tex);
+                if (ic && s_folder_tex && s_folder_tex->get()) ic->SetTexture(*folder_tex());
                 else if (ic && s_cat[s_selected]) { /* no folder art: the category's icon, never a stale game icon */
                     intrusive_ptr<graph::Surface> c;
                     s_cat[s_selected]->GetTexture(c);
@@ -1813,12 +2068,15 @@ static void layout_items(void) {
             } else {
                 if (t) t->SetString(paf::wstring(s_apps[i].title));
                 graph::Surface *surf = ic ? app_icon(i) : NULL;
-                icon_ok[k] = surf || s_apps[i].icon_failed;
+                icon_ok[k] = surf || icon_bad(i);
+                if (surf && s_icon_fresh) fade_t[k] = tnow; /* just read: fade in; already cached: there at once */
                 s_row_ar[k] = surf ? icon_aspect(i) : 1.0f;
                 if (ic && surf) {
                     intrusive_ptr<graph::Surface> p(surf, true);
                     ic->SetTexture(p);
-                } else if (ic && s_cat[s_selected]) { /* not loaded yet: the category icon, never the last app's */
+                } else if (ic && s_cat_lo && s_selected < NCAT_FIXED && s_cat_lo[s_selected].get()) {
+                    ic->SetTexture(s_cat_lo[s_selected]); /* not loaded yet: the rco's 64 px category icon (never the 96 px copy, never the last app's) */
+                } else if (ic && s_cat[s_selected]) {
                     intrusive_ptr<graph::Surface> c;
                     s_cat[s_selected]->GetTexture(c);
                     if (c.get()) ic->SetTexture(c);
@@ -1842,6 +2100,12 @@ static void layout_items(void) {
         float scale = box / ITEM_ICON_PX; /* the glow: the square box */
         float ar = 1.0f; /* every icon the same round shape in the PS3 box */
         float sx = (ar >= 1.0f ? box : box * ar) / ITEM_ICON_PX, sy = (ar >= 1.0f ? box / ar : box) / ITEM_ICON_PX;
+        float gx = scale, gy = scale; /* the glow */
+        if (s_icon_card) { /* XMB Style: every app row the same 80x45 card on the same 16:9 quad, 2x when selected */
+            float cw = CARD_W + CARD_W * f, ch = cw * (CARD_H / CARD_W);
+            if (s_row_ar[k] > 1.3f) sx = gx = cw / ITEM_ICON_PX, sy = gy = ch / ITEM_ICON_PX;
+            else sx = sy = gx = gy = ch / ITEM_ICON_PX; /* folders, settings rows (rco squares): the card's height, one scale */
+        }
         /* PS3 (user's screenshot): focus 1, the rows below an even ~55% grey,
          * fading after the third; above the bar 0.45 */
         float alpha;
@@ -1865,7 +2129,7 @@ static void layout_items(void) {
                 if (fi >= 1.0f) fi = 1.0f, fade_t[k] = 0;
                 else fading = 1;
             }
-            ic->SetPos(SEL_X + xo, y, 0.0f);
+            ic->SetPos(snapf(SEL_X + xo), snapf(y), 0.0f); /* whole pixels, as the titles: no half-pixel wobble between them */
             ic->SetScale(sx, sy, 1.0f);
             /* #8, PS3: no stand-in icon while it is read, and none fading in:
              * nothing until the real icon is there, then it is there */
@@ -1884,15 +2148,15 @@ static void layout_items(void) {
             sub_set = 1;
         }
         if (s_glow && pos == s_item) { /* follows the selected row; fades out as it scrolls away */
-            s_glow->SetPos(SEL_X + xo, y, 0.0f);
-            s_glow->SetScale(scale, scale, 1.0f);
+            s_glow->SetPos(snapf(SEL_X + xo), snapf(y), 0.0f);
+            s_glow->SetScale(gx, gy, 1.0f);
             s_glow->SetColor(1.0f, 1.0f, 1.0f, icon_ok[k] ? 0.55f * f * (1.0f - DIM_FADE * s_dim) : 0.0f); /* #8: no glow blob before its icon */
             glow_set = 1;
         }
     }
     if (s_sub && !sub_set) s_sub->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
     static int fade_logged;
-    if (!fade_logged++) xs_log("icons: no stand-in, no fade-in, selected row read first, no frames");
+    if (!fade_logged++) xs_log("icons: no stand-in, late icons fade in 150 ms, selected row read first");
     if (s_glow) { /* Hide(), not alpha 0: a hidden plane costs no fill */
         static int glow_shown = -1;
         if (glow_set != glow_shown) glow_set ? s_glow->Show() : s_glow->Hide(), glow_shown = glow_set;
@@ -1973,6 +2237,19 @@ static void launch_app(int app, int direct) {
     if (s_apps[app].system == 2) {
         cfg_inplace_open();
         return;
+    }
+    { /* test3(2): direct starts failed (the LiveArea opened) while VitaShell was suspended: what runs at each start, read once */
+        SceInt32 ids[8];
+        int n = sceAppMgrGetRunningAppIdListForShell(ids, 8), m = 0;
+        char names[64];
+        names[0] = 0;
+        for (int k = 0; k < n && k < 8; k++) {
+            char tid[16] = {0};
+            if (sceAppMgrGetNameById(ids[k], tid) < 0) continue;
+            m += sceClibSnprintf(names + m, sizeof names - m, "%s%.9s", m ? " " : "", tid);
+            if (m >= (int)sizeof names - 12) break;
+        }
+        xs_log("launch: %s (%s), running now: %s", s_apps[app].id, direct ? "direct" : "LiveArea", m ? names : "nothing");
     }
     if (s_apps[app].system == 3) { /* a ROM: RetroArch with core + content */
         int k = s_rom_of[app];
@@ -2069,6 +2346,11 @@ static void launch_app(int app, int direct) {
         }
         if (r < 0) {
             sceClibSnprintf(uri, sizeof uri, "psgm:play?titleid=%s", s_apps[app].id);
+            r = try_uri(uri);
+        }
+        if (r < 0 && direct) { /* a direct start refused (updating, no card...): its LiveArea says why */
+            xs_log("launch: %s refused a direct start 0x%08X, opening its LiveArea", s_apps[app].id, r);
+            sceClibSnprintf(uri, sizeof uri, "psgm:open?titleid=%s", s_apps[app].id);
             r = try_uri(uri);
         }
     }
@@ -2283,7 +2565,7 @@ static void mark_played(int app) {
 
 static void folder_open(int id) {
     if (!folder_exists(id) || s_open_folder) return;
-    if (s_crumb_cfg && s_crumb_icon && s_folder_tex && s_folder_tex->get()) s_crumb_icon->SetTexture(*s_folder_tex), s_crumb_cfg = 0;
+    if (s_crumb_icon && s_folder_tex && s_folder_tex->get()) s_crumb_icon->SetTexture(*folder_tex()), s_crumb_cfg = 0; /* this category's folder */
     s_folder_ret = s_item;
     s_open_folder = id;
     rebuild_flist();
@@ -2363,7 +2645,23 @@ static void launch_selected(void) {
     int app = cur_app(s_item);
     if (app < 0) return;
     s_la_app = s_apps[app].system ? -1 : app; /* launch_app arms it for Sony's NPXS apps too */
-    launch_app(app, 0);
+    /* user: X on the suspended game resumes it at once. psgm:play on a
+     * suspended title resumes it (launch_app: RetroArch "only resumes");
+     * its LiveArea's Continue only took a finger */
+    if (!s_apps[app].system && app == s_running_app) {
+        xs_log("launch: %s is suspended, X resumes it (no LiveArea)", s_apps[app].id);
+        launch_app(app, 1);
+        mark_played(app);
+        save_state();
+        return;
+    }
+    /* X button: Starts the game (user) - ux0 games and apps only; Sony's
+     * apps keep their own path (ForShell, X armed on their LiveArea) */
+    if (s_la_skip && !s_apps[app].system) {
+        static int logged;
+        if (!logged++) xs_log("launch: X starts %s directly (LiveArea skipped)", s_apps[app].id);
+        launch_app(app, 1);
+    } else launch_app(app, 0);
     mark_played(app);
     save_state();
 }
@@ -2434,7 +2732,7 @@ static void layout_bar(void) {
         float cx = SEL_X + (158.0f - 480.0f - SEL_X) * fa, cs = ITEM_BOX_FOCUS / 64.0f;
         static int logged;
         if (fa >= 1.0f && !logged++) xs_log("folder crumb: %d px at x %d, no chevron", (int)ITEM_BOX_FOCUS, (int)cx);
-        if (s_crumb_cfg && fa < 0.01f && s_crumb_icon && s_folder_tex && s_folder_tex->get()) s_crumb_icon->SetTexture(*s_folder_tex), s_crumb_cfg = 0;
+        if (s_crumb_cfg && fa < 0.01f && s_crumb_icon && s_folder_tex && s_folder_tex->get()) s_crumb_icon->SetTexture(*folder_tex()), s_crumb_cfg = 0;
         if (s_crumb_icon) s_crumb_icon->SetPos(cx, ITEM_SEL_Y, 0.0f), s_crumb_icon->SetScale(cs, cs, 1.0f), s_crumb_icon->SetColor(1.0f, 1.0f, 1.0f, 0.92f * fa);
         if (s_crumb) s_crumb->SetPos(cx, ITEM_SEL_Y - ITEM_BOX_FOCUS / 2 - 12.0f, 0.0f), s_crumb->SetColor(1.0f, 1.0f, 1.0f, fa);
     }
@@ -2480,6 +2778,20 @@ static int s_sfx_on = 1;
 static ui::Text *s_clock;
 static void wave_clock_tick(int month, int day, int hour, int minute);
 static ui::Widget *s_clock_line;
+/* OLED care: the clock band (text + line) steps around an 8-step loop, one
+ * step a minute, at most 3 px each way, so its glyph edges never sit on
+ * the same pixels for hours. Off: the base place (text ends at screen x 944). */
+static void clock_place(int minute_of_day) {
+    static const signed char k_drift[8][2] = {{0, 0}, {2, 1}, {3, 0}, {2, -1}, {0, -2}, {-2, -1}, {-3, 0}, {-2, 1}};
+    static int placed = -2;
+    int i = s_oled ? minute_of_day & 7 : -1;
+    if (i == placed) return;
+    if (s_oled && placed < 0) xs_log("oled: clock drift on, step %d", i);
+    placed = i;
+    float dx = i >= 0 ? (float)k_drift[i][0] : 0.0f, dy = i >= 0 ? (float)k_drift[i][1] : 0.0f;
+    if (s_clock) s_clock->SetPos(944.0f - 140.0f - 480.0f + dx, 272.0f - 52.0f + dy, 0.0f);
+    if (s_clock_line) s_clock_line->SetPos(944.0f - 110.0f - 480.0f + dx, 272.0f - 66.0f + dy, 0.0f);
+}
 static void update_clock(void) {
     static uint64_t next;
     static int shown = -1;
@@ -2502,6 +2814,7 @@ static void update_clock(void) {
     if (shown == -1) xs_log("clock: battery %d%%", bat);
     shown = key;
     wave_clock_tick(dt.month, dt.day, dt.hour, dt.minute);
+    clock_place(dt.hour * 60 + dt.minute);
     int h = dt.hour % 12;
     char b[32];
     int n = sceClibSnprintf(b, sizeof b, "%d/%d  %d:%02d %s", dt.month, dt.day, h ? h : 12, dt.minute, dt.hour < 12 ? "AM" : "PM");
@@ -2588,15 +2901,22 @@ static void w_cat_ascii(wchar_t *d, int n, const char *a) {
 /* ---------- the side panel: Options (Triangle) and XMB Settings ----------
  * modes: OPT_MENU (Start / Information / Move to... / Hide), OPT_INFO,
  * OPT_MOVE (the categories), OPT_CFG (XMB Settings), OPT_HIDDEN (hidden apps) */
-enum { OPT_MENU, OPT_INFO, OPT_MOVE, OPT_CFG, OPT_HIDDEN, OPT_FOLDER, OPT_WAVE, OPT_NAME, OPT_EMU, OPT_UCAT, OPT_UCAT_ITEM, OPT_SELECT, OPT_WAVE_EDIT, OPT_WAVE_RGB, OPT_RESET, OPT_SHOWHIDE, OPT_UCAT_ICON, OPT_UCAT_APPS };
+enum { OPT_MENU, OPT_INFO, OPT_MOVE, OPT_CFG, OPT_HIDDEN, OPT_FOLDER, OPT_WAVE, OPT_NAME, OPT_EMU, OPT_UCAT, OPT_UCAT_ITEM, OPT_SELECT, OPT_WAVE_EDIT, OPT_WAVE_RGB, OPT_RESET, OPT_SHOWHIDE, OPT_UCAT_ICON, OPT_UCAT_APPS, OPT_APP_ICON };
 /* OPT_MENU rows depend on what Triangle was pressed on */
-enum { A_START, A_INFO, A_MOVE, A_TO_FOLDER, A_OUT_FOLDER, A_HIDE, A_OPEN, A_RENAME, A_NEW_FOLDER, A_DEL_FOLDER, A_DELETE, A_DEL_CAT };
+enum { A_START, A_INFO, A_MOVE, A_TO_FOLDER, A_OUT_FOLDER, A_HIDE, A_OPEN, A_RENAME, A_NEW_FOLDER, A_DEL_FOLDER, A_DELETE, A_DEL_CAT, A_LIVEAREA, A_ICON };
 static int s_opt_folder; /* folder the panel is about (Triangle on a folder row), 0 = an app */
 static int menu_actions(int *a) {
     int n = 0;
     if (s_opt_folder) a[n++] = A_OPEN, a[n++] = A_RENAME, a[n++] = A_NEW_FOLDER, a[n++] = A_DEL_FOLDER;
     else if (s_open_folder) a[n++] = A_START, a[n++] = A_INFO, a[n++] = A_OUT_FOLDER, a[n++] = A_HIDE;
     else a[n++] = A_START, a[n++] = A_INFO, a[n++] = A_MOVE, a[n++] = A_TO_FOLDER, a[n++] = A_HIDE;
+    /* X skips the LiveArea (user): Triangle still opens it, games and apps only */
+    if (s_la_skip && !s_opt_folder && s_opt_app >= 0 && s_apps[s_opt_app].system == 0) {
+        for (int i = n; i > 1; i--) a[i] = a[i - 1];
+        a[1] = A_LIVEAREA, n++; /* right under Start */
+    }
+    /* user (v0.2): own icon, for games and apps (Sony's keep their PS3 icons) */
+    if (!s_opt_folder && s_opt_app >= 0 && s_apps[s_opt_app].system < 2 && !sys_ps3_name(s_opt_app)) a[n++] = A_ICON;
     /* ux0:app games and homebrew only, never Sony's apps or the suspended one */
     if (!s_opt_folder && s_opt_app >= 0 && s_apps[s_opt_app].system == 0 && s_opt_app != s_running_app) a[n++] = A_DELETE;
     /* user: a custom category can be deleted from the XMB itself */
@@ -2604,7 +2924,7 @@ static int menu_actions(int *a) {
     return n;
 }
 static const wchar_t *const k_action_names[] = {L"Start", L"Information", L"Move to...", L"Move to Folder...", L"Remove from Folder",
-                                                L"Hide", L"Open", L"Rename", L"Create Folder", L"Delete Folder", L"Delete", L"Delete Category"};
+                                                L"Hide", L"Open", L"Rename", L"Create Folder", L"Delete Folder", L"Delete", L"Delete Category", L"Open LiveArea", L"Change Icon..."};
 /* OPT_FOLDER rows: "Create Folder", then this category's folders */
 static int folder_at(int k) {
     for (int i = 0; i < MAX_FOLDERS; i++)
@@ -2666,7 +2986,6 @@ extern "C" int wave_preset_custom(int i); /* its slot 0-2, or -1 */
 #define WC 14 /* + saturation (byte 13) */
 static uint8_t *s_wavec;
 static int s_wpart; /* OPT_WAVE_RGB: 0 sky, 1 horizon, 2 ribbon */
-static int s_wave_off; /* user: the wave not drawn (XMB Settings > Wave) */
 static int s_wave_applied = -1; /* slots our preset is on, < 0: none */
 static int s_wedit = -1, s_wedit_dirty; /* slot in the editor; a value moved, not applied yet */
 static uint64_t s_wedit_t;
@@ -2704,8 +3023,10 @@ static void save_settings_now(void) {
         for (int j = 0; j < WC; j++) n += sceClibSnprintf(b + n, sizeof b - n, "%02x", s_wavec[k * WC + j]);
         b[n++] = 10;
     }
-    if (s_wave_off) n += sceClibSnprintf(b + n, sizeof b - n, "waveoff 1\n");
     if (s_sub_off) n += sceClibSnprintf(b + n, sizeof b - n, "subline 0\n");
+    if (s_oled) n += sceClibSnprintf(b + n, sizeof b - n, "oled 1\n");
+    if (s_la_skip) n += sceClibSnprintf(b + n, sizeof b - n, "laskip 1\n");
+    if (!s_icon_card) n += sceClibSnprintf(b + n, sizeof b - n, "iconvita 1\n");
     if (s_icon_set) n += sceClibSnprintf(b + n, sizeof b - n, "icons theme\n");
     if (s_log_verbose) n += sceClibSnprintf(b + n, sizeof b - n, "log debug\n");
     n += sceClibSnprintf(b + n, sizeof b - n, "sfx %d\n", s_sfx_on);
@@ -2741,8 +3062,10 @@ static void load_settings(void) {
         if (sceClibStrncmp(l, "battery ", 8) == 0) s_bat_on = l[8] != '0';
         if (sceClibStrncmp(l, "idle ", 5) == 0 && l[5] >= '0' && l[5] <= '4') s_idle_opt = l[5] - '0';
         if (sceClibStrncmp(l, "roms ", 5) == 0) s_roms_on = l[5] == '1';
-        if (sceClibStrncmp(l, "waveoff 1", 9) == 0) s_wave_off = 1, wave_set_ribbon_off(1);
         if (sceClibStrncmp(l, "subline 0", 9) == 0) s_sub_off = 1;
+        if (sceClibStrncmp(l, "oled 1", 6) == 0) s_oled = 1;
+        if (sceClibStrncmp(l, "laskip 1", 8) == 0) s_la_skip = 1;
+        if (sceClibStrncmp(l, "iconvita 1", 10) == 0) s_icon_card = 0;
         if (sceClibStrncmp(l, "icons theme", 11) == 0) s_icon_set = 1;
         if (sceClibStrncmp(l, "log debug", 9) == 0) s_log_verbose = 1;
         if (sceClibStrncmp(l, "wavec ", 6) == 0 && l[6] >= '0' && l[6] <= '2' && l[7] == ' ' && wavec()) {
@@ -2860,7 +3183,7 @@ static int ucat_at(int r) { /* slot of row r, -1 = the Create row */
 static int opt_count(void) {
     switch (s_opt_mode) {
     case OPT_MENU: {
-        int a[8];
+        int a[12];
         return menu_actions(a);
     }
     case OPT_FOLDER: return 1 + folders_in_cat();
@@ -2880,6 +3203,7 @@ static int opt_count(void) {
     case OPT_WAVE: return wave_preset_count();
     case OPT_NAME: return 6;
     case OPT_EMU: return s_emu_opts ? s_emu_n : 0;
+    case OPT_APP_ICON: return 1 + (s_icon_opt_n ? s_icon_opt_n : 1);
     }
     return 0;
 }
@@ -2901,7 +3225,8 @@ static void rescan_if_installed(void) {
     if (!s_app_count || !s_cache_done) return;
     int n = count_dirs("ux0:app");
     if (n < 0 || n == s_ux0_dirs) return;
-    xs_log("apps: ux0:app changed (%d -> %d folders), scanning again", s_ux0_dirs, n);
+    if (s_ux0_dirs == -2) xs_log("apps: lists again (%d folders in ux0:app)", n);
+    else xs_log("apps: ux0:app changed (%d -> %d folders), scanning again", s_ux0_dirs, n);
     if (s_opt_open) opt_close();
     save_state(); /* folder contents by title ID: indexes move */
     int sel = s_selected, it = s_item;
@@ -2991,6 +3316,15 @@ static void cfg_line(int r, wchar_t *line) {
     } else if (r == 15) {
         w_copy(line, 64, L"ROMs (ux0:roms):  ");
         w_cat_ascii(line, 64, s_roms_on ? "Shown" : "Hidden");
+    } else if (r == 24) {
+        w_copy(line, 64, L"Icon style:  ");
+        w_cat_ascii(line, 64, s_icon_card ? "PS3 Style" : "Vita Style");
+    } else if (r == 23) {
+        w_copy(line, 64, L"X button:  ");
+        w_cat_ascii(line, 64, s_la_skip ? "Starts the game" : "Opens LiveArea");
+    } else if (r == 22) {
+        w_copy(line, 64, L"OLED care:  ");
+        w_cat_ascii(line, 64, s_oled ? "On" : "Off");
     } else if (r == 21) {
         w_copy(line, 64, L"Debug log:  ");
         w_cat_ascii(line, 64, s_log_verbose ? "On" : "Off");
@@ -3000,9 +3334,6 @@ static void cfg_line(int r, wchar_t *line) {
     } else if (r == 19) {
         w_copy(line, 64, L"Game info line:  ");
         w_cat_ascii(line, 64, s_sub_off ? "Hidden" : "Shown");
-    } else if (r == 18) {
-        w_copy(line, 64, L"Wave:  ");
-        w_cat_ascii(line, 64, s_wave_off ? "Off" : "On");
     } else if (r == 17) {
         w_copy(line, 64, L"Select button:  ");
         int app = select_app();
@@ -3081,7 +3412,7 @@ static void opt_line(int r, wchar_t *line) {
     const App *a = s_opt_app >= 0 ? &s_apps[s_opt_app] : NULL;
     switch (s_opt_mode) {
     case OPT_MENU: {
-        int acts[8], n = menu_actions(acts);
+        int acts[12], n = menu_actions(acts);
         if (r < n) w_copy(line, 64, k_action_names[acts[r]]);
         if (r < n && acts[r] == A_DEL_FOLDER && s_del_armed == s_opt_folder && s_del_row == r && s_opt_sel == r)
             w_copy(line, 64, L"Delete Folder: press again");
@@ -3158,6 +3489,11 @@ static void opt_line(int r, wchar_t *line) {
     }
     case OPT_CFG: cfg_line(r, line); break;
     case OPT_WAVE: w_copy(line, 64, L""), w_cat_ascii(line, 64, wave_preset_name(r)); break;
+    case OPT_APP_ICON:
+        if (r == 0) w_copy(line, 64, L"Default icon");
+        else if (!s_icon_opt_n) w_copy(line, 64, L"No PNGs in ux0:data/psp2xmb/custom");
+        else if (s_icon_opts && r - 1 < s_icon_opt_n) w_copy(line, 64, L""), w_cat_ascii(line, 64, s_icon_opts[r - 1]);
+        break;
     case OPT_EMU: {
         if (!s_emu_opts || r >= s_emu_n) break;
         char b[40];
@@ -3239,6 +3575,8 @@ static void opt_draw(void) {
             w_copy(t, 48, L"");
             w_cat_ascii(t, 48, s_opt_mode == OPT_UCAT ? "Custom categories" : cat_name(s_ucat_cur));
             s_opt_title->SetString(paf::wstring(t));
+        } else if (s_opt_mode == OPT_APP_ICON) {
+            s_opt_title->SetString(paf::wstring(L"Change Icon"));
         } else if (s_opt_mode == OPT_EMU) { /* the console the list is for */
             wchar_t t[48];
             w_copy(t, 48, L"");
@@ -3395,7 +3733,34 @@ static void opt_close(void) {
     s_name_folder = 0;
     opt_draw();
     if (s_emu_opts) sce_paf_free(s_emu_opts), s_emu_opts = NULL, s_emu_n = 0;
+    if (s_icon_opts) sce_paf_free(s_icon_opts), s_icon_opts = NULL, s_icon_opt_n = 0;
     if (s_sel_opts) sce_paf_free(s_sel_opts), s_sel_opts = NULL, s_sel_n = 0;
+}
+
+/* Triangle > Change Icon: the PNGs in CUSTOM_DIR by name (one directory read,
+ * on the press; 1.5 KB of paf heap until the panel closes) */
+static void app_icon_open(void) {
+    if (!s_icon_opts) s_icon_opts = (char (*)[ICON_NAME])sce_paf_malloc(ICON_OPTS * ICON_NAME);
+    s_icon_opt_n = 0;
+    sceIoMkdir(CUSTOM_DIR, 0777);
+    SceUID d = s_icon_opts ? sceIoDopen(CUSTOM_DIR) : -1;
+    if (d >= 0) {
+        SceIoDirent e;
+        for (;;) {
+            sce_paf_memset(&e, 0, sizeof e);
+            if (sceIoDread(d, &e) <= 0 || s_icon_opt_n >= ICON_OPTS) break;
+            int n = sceClibStrnlen(e.d_name, 256);
+            if (SCE_S_ISDIR(e.d_stat.st_mode) || n < 5 || n >= ICON_NAME || e.d_name[0] == '.') continue;
+            const char *x = e.d_name + n - 4;
+            if (!(x[0] == '.' && (x[1] | 32) == 'p' && (x[2] | 32) == 'n' && (x[3] | 32) == 'g')) continue;
+            int j = s_icon_opt_n++; /* sorted by name */
+            while (j > 0 && sceClibStrcmp(e.d_name, s_icon_opts[j - 1]) < 0) sceClibMemcpy(s_icon_opts[j], s_icon_opts[j - 1], ICON_NAME), j--;
+            sceClibStrncpy(s_icon_opts[j], e.d_name, ICON_NAME);
+        }
+        sceIoDclose(d);
+    }
+    opt_set_mode(OPT_APP_ICON);
+    xs_log("custom icon: %d PNGs in %s for %s", s_icon_opt_n, CUSTOM_DIR, s_opt_app >= 0 ? s_apps[s_opt_app].id : "?");
 }
 
 /* X on "Select button": Arrange, Off, then every game and app by title */
@@ -3442,14 +3807,6 @@ static void emu_pick_open(int c) {
 
 /* moving in the Colour panel previews the colorway (not Original: Sony's
  * values come back only with a restart) */
-/* XMB Settings > Wave: On / Off (user): Off = the ribbon transparent in our
- * colorways, the sky stays (p27: holding the current wave at "none" only put
- * Sony's wave back). Not for Original, which we don't touch. */
-static void wave_onoff(void) {
-    wave_set_ribbon_off(s_wave_off);
-    s_wave_applied = wave_apply(s_wave_preset, 0.4f);
-    xs_log("wave: ribbon %s (%d)", s_wave_off ? "hidden" : "shown", s_wave_applied);
-}
 static void wave_preview(void) {
     if (s_opt_mode == OPT_WAVE && !wave_preset_stock(s_opt_sel)) wave_apply(s_opt_sel, 0.4f);
 }
@@ -3462,7 +3819,8 @@ static void wave_preview(void) {
 static void reset_all_settings(void) {
     int roms = s_roms_on;
     s_start_cat = -1, s_sort_az = 0, s_vol_level = 2, s_bat_on = 1, s_idle_opt = 1, s_roms_on = 0, s_sfx_on = 1;
-    s_sub_off = 0, s_wave_off = 0, s_wave_preset = 1, s_log_verbose = 0;
+    s_sub_off = 0, s_wave_preset = 1, s_log_verbose = 0, s_oled = 0, s_la_skip = 0;
+    if (!s_icon_card) s_icon_card = 1, icons_restyle();
     if (s_icon_set) s_icon_set = 0, s_icon_restart = 1;
     wave_set_ribbon_off(0);
     if (s_wavec)
@@ -3568,6 +3926,20 @@ static void cfg_activate(int r) {
         s_log_verbose = !s_log_verbose;
         save_settings();
         xs_log("debug log %s", s_log_verbose ? "on" : "off - problems only from here");
+    } else if (r == 24) {
+        s_icon_card = !s_icon_card;
+        save_settings();
+        icons_restyle();
+        xs_log("settings: icon style %s", s_icon_card ? "PS3 Style (80x45 cards, 2x when selected)" : "Vita Style (as main)");
+    } else if (r == 23) {
+        s_la_skip = !s_la_skip;
+        save_settings();
+        xs_log("settings: X button %s", s_la_skip ? "starts games directly (Triangle > Open LiveArea for the LiveArea)" : "opens the LiveArea");
+    } else if (r == 22) {
+        s_oled = !s_oled;
+        save_settings();
+        s_clock_force = 1; /* the clock moves to its place at once */
+        xs_log("settings: OLED care %s", s_oled ? "on (clock drifts 3 px, softer, fades after 15 s; Idle dim at least 1 minute)" : "off");
     } else if (r == 20) { /* the theme folder at once; the rco's PS3 icons come back with a restart */
         s_icon_set = !s_icon_set;
         save_settings();
@@ -3578,10 +3950,6 @@ static void cfg_activate(int r) {
         save_settings();
         s_layout_gen++;
         xs_log("settings: game info line %s", s_sub_off ? "hidden" : "shown");
-    } else if (r == 18) {
-        s_wave_off = !s_wave_off;
-        save_settings();
-        wave_onoff();
     } else {
         s_opt_app = -1, s_opt_folder = 0, s_opt_open = 1;
         opt_set_mode(OPT_HIDDEN);
@@ -3782,7 +4150,7 @@ static void opt_apply(void) {
     int app = s_opt_app, r = s_opt_sel;
     switch (s_opt_mode) {
     case OPT_MENU: {
-        int acts[8], n = menu_actions(acts), f = s_opt_folder;
+        int acts[12], n = menu_actions(acts), f = s_opt_folder;
         if (r >= n) return;
         switch (acts[r]) {
         case A_START:
@@ -3792,6 +4160,15 @@ static void opt_apply(void) {
             launch_app(app, 1);
             break;
         case A_INFO: opt_set_mode(OPT_INFO); break;
+        case A_ICON: app_icon_open(); break;
+        case A_LIVEAREA:
+            opt_close();
+            s_la_app = app; /* X on it starts the game, as when X opened it */
+            xs_log("launch: %s LiveArea from the Triangle menu", s_apps[app].id);
+            launch_app(app, 0);
+            mark_played(app);
+            save_state();
+            break;
         case A_MOVE:
             opt_set_mode(OPT_MOVE);
             xs_log("move: %s is in %d", s_apps[app].id, s_apps[app].cat);
@@ -3996,6 +4373,17 @@ static void opt_apply(void) {
         opt_draw();
         return;
     }
+    case OPT_APP_ICON:
+        if (r > 0 && !s_icon_opt_n) return; /* the "no PNGs" hint row */
+        if (s_opt_app >= 0 && (r == 0 || (s_icon_opts && r - 1 < s_icon_opt_n))) {
+            if (r == 0) s_ovr_src[0] = 0;
+            else sceClibSnprintf(s_ovr_src, sizeof s_ovr_src, CUSTOM_DIR "%s", s_icon_opts[r - 1]);
+            s_ovr_app = s_opt_app;
+            s_ovr_pending = 1; /* the cache thread makes it (never the UI thread) */
+            xs_log("custom icon: %s picked %s", s_apps[s_opt_app].id, r ? s_ovr_src : "its own icon");
+        }
+        opt_close();
+        return;
     case OPT_EMU:
         if (s_emu_opts && r < s_emu_n) {
             int was_off = s_emu[s_emu_console][0] == '-';
@@ -4052,6 +4440,16 @@ static void opt_apply(void) {
 
 /* Circle: back one level, or close */
 static void opt_back(void) {
+    if (s_opt_mode == OPT_APP_ICON) { /* back to the menu, on Change Icon */
+        int acts[12], n;
+        opt_set_mode(OPT_MENU);
+        n = menu_actions(acts);
+        for (int i = 0; i < n; i++)
+            if (acts[i] == A_ICON) s_opt_sel = i;
+        if (s_icon_opts) sce_paf_free(s_icon_opts), s_icon_opts = NULL, s_icon_opt_n = 0;
+        opt_draw();
+        return;
+    }
     if (s_opt_mode == OPT_INFO || s_opt_mode == OPT_MOVE || s_opt_mode == OPT_FOLDER) {
         int m = s_opt_mode == OPT_MOVE ? 2 : s_opt_mode == OPT_FOLDER ? 3 : 1;
         opt_set_mode(OPT_MENU);
@@ -4230,9 +4628,23 @@ static void idle_tick(int active) {
     float dt = t ? (float)(now - t) * 1e-6f : 0.0f;
     t = now;
     if (!active || s_opt_open || s_name_folder || !s_last_input) s_last_input = now, s_idle = 0;
-    if (!s_idle && k_idle_s[s_idle_opt] && now - s_last_input > (uint64_t)k_idle_s[s_idle_opt] * 1000000ull) {
+    int io = s_oled && !s_idle_opt ? 2 : s_idle_opt; /* OLED care: Idle dim Off counts as 1 minute */
+    if (!s_idle && k_idle_s[io] && now - s_last_input > (uint64_t)k_idle_s[io] * 1000000ull) {
         s_idle = 1;
-        xs_log("idle: XMB dimmed after %d s", k_idle_s[s_idle_opt]);
+        xs_log("idle: XMB dimmed after %d s", k_idle_s[io]);
+    }
+    /* OLED care: the clock band softer (80%) and gone after 15 s without
+     * input (0.6 s out, back in 0.25 s with any button or touch) */
+    static float ca = 1.0f, cset = -1.0f;
+    float ct = !s_oled ? 1.0f : active && now - s_last_input > 15000000ull ? 0.0f : 0.8f;
+    if (ca > ct) ca -= dt / 0.6f, ca = ca < ct ? ct : ca;
+    else if (ca < ct) ca += dt / 0.25f, ca = ca > ct ? ct : ca;
+    if (ca != cset) {
+        static int logged;
+        if (ct == 0.0f && ca == 0.0f && !logged++) xs_log("oled: clock faded after 15 s idle");
+        cset = ca;
+        if (s_clock) s_clock->SetColor(1.0f, 1.0f, 1.0f, ca);
+        if (s_clock_line) s_clock_line->SetColor(1.0f, 1.0f, 1.0f, 0.25f * ca);
     }
     if (!active) a = 1.0f; /* away: back at once */
     else if (s_idle) a -= dt / 1.0f; /* 1 s out */
@@ -4306,6 +4718,31 @@ static void arrange_input(unsigned pressed) {
         xs_log("arrange: done, order %s", o);
     }
 }
+/* left stick as a D-pad (dead zone around the centre, 128). The stick
+ * needs analog sampling (per process, set once); 0/0 = no stick data.
+ * Dominant axis with hysteresis: a direction engages past +-78 from the
+ * centre and holds until back inside +-50, so a stick resting near the
+ * edge doesn't flicker (each flicker would restart the key repeat).
+ * Read once per frame (it keeps state): the lists and the Triangle menu. */
+static unsigned stick_dir(const SceCtrlData &pad) {
+    static int analog_set;
+    if (!analog_set) analog_set = 1, sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+    static unsigned stick;
+    if (pad.lx == 0 && pad.ly == 0) stick = 0;
+    else {
+        int dx = (int)pad.lx - 128, dy = (int)pad.ly - 128;
+        int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+        int held_mag = stick & (SCE_CTRL_UP | SCE_CTRL_DOWN) ? ay : stick ? ax : 0;
+        int held_sign = stick & (SCE_CTRL_UP | SCE_CTRL_DOWN) ? (stick == SCE_CTRL_DOWN) == (dy > 0)
+                                                              : (stick == SCE_CTRL_RIGHT) == (dx > 0);
+        if (!(stick && held_mag > 50 && held_sign)) {
+            if (ay >= ax && ay > 78) stick = dy < 0 ? SCE_CTRL_UP : SCE_CTRL_DOWN;
+            else if (ax > ay && ax > 78) stick = dx < 0 ? SCE_CTRL_LEFT : SCE_CTRL_RIGHT;
+            else stick = 0;
+        }
+    }
+    return stick;
+}
 static void handle_input(void) {
     static unsigned held, old_buttons;
     static uint64_t next_repeat;
@@ -4333,8 +4770,17 @@ static void handle_input(void) {
     }
     /* a launch is under way (or its error dialog is up): the buttons belong to it */
     if (s_launch_frames) return;
-    if (s_opt_open) /* D-pad: held keys repeat in the panel and the keyboard */
-        pressed = (pressed & ~(SCE_CTRL_UP | SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) | panel_repeat(pad.buttons, pressed);
+    /* the stick, once per frame; its new direction counts as a press */
+    static unsigned stick_old;
+    unsigned stick = stick_dir(pad), stick_new = stick & ~stick_old;
+    stick_old = stick;
+    if (s_opt_open) { /* D-pad and stick (user): held keys repeat in the panel and the keyboard; the panel returns below, so the XMB behind never moves */
+        /* colour sliders: Left/Right change values, so the stick only moves between rows there */
+        unsigned sm = s_opt_mode == OPT_WAVE_EDIT || s_opt_mode == OPT_WAVE_RGB ? (SCE_CTRL_UP | SCE_CTRL_DOWN) : ~0u;
+        static int logged;
+        if ((stick_new & sm) && !logged++) xs_log("triangle menu: left stick browses it (mode %d)", s_opt_mode);
+        pressed = (pressed & ~(SCE_CTRL_UP | SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) | panel_repeat(pad.buttons | (stick & sm), pressed | (stick_new & sm));
+    }
     if (s_opt_open && s_opt_mode == OPT_NAME) {
         osk_input(pressed);
         return;
@@ -4403,27 +4849,6 @@ static void handle_input(void) {
         return;
     }
     unsigned dir = pad.buttons & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT | SCE_CTRL_UP | SCE_CTRL_DOWN);
-    /* left stick as a D-pad (dead zone around the centre, 128). The stick
-     * needs analog sampling (per process, set once); 0/0 = no stick data */
-    static int analog_set;
-    if (!analog_set) analog_set = 1, sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
-    /* dominant axis with hysteresis: a direction engages past +-78 from the
-     * centre and holds until back inside +-50, so a stick resting near the
-     * edge doesn't flicker (each flicker would restart the key repeat) */
-    static unsigned stick;
-    if (pad.lx == 0 && pad.ly == 0) stick = 0;
-    else {
-        int dx = (int)pad.lx - 128, dy = (int)pad.ly - 128;
-        int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
-        int held_mag = stick & (SCE_CTRL_UP | SCE_CTRL_DOWN) ? ay : stick ? ax : 0;
-        int held_sign = stick & (SCE_CTRL_UP | SCE_CTRL_DOWN) ? (stick == SCE_CTRL_DOWN) == (dy > 0)
-                                                              : (stick == SCE_CTRL_RIGHT) == (dx > 0);
-        if (!(stick && held_mag > 50 && held_sign)) {
-            if (ay >= ax && ay > 78) stick = dy < 0 ? SCE_CTRL_UP : SCE_CTRL_DOWN;
-            else if (ax > ay && ax > 78) stick = dx < 0 ? SCE_CTRL_LEFT : SCE_CTRL_RIGHT;
-            else stick = 0;
-        }
-    }
     dir |= stick;
     /* PS3 key repeat: 300 ms, then 200 ms, faster by 1.4x each time, down to 50 ms */
     int move = 0;
@@ -4473,6 +4898,7 @@ static void start_cache_thread(void);
  * XMB has the screen, as on the PS3: alpha only, never Hide(), so the tray
  * and the notification logic keep running. Back to full alpha as soon as
  * the XMB lets go (launch, Quick Menu, LiveArea, no home page). */
+static void set_focus_tree(ui::Widget *w, bool on, int depth);
 static void statusbar_fade(int faded) {
     static ui::Widget *w;
     static int cur;
@@ -4485,6 +4911,19 @@ static void statusbar_fade(int faded) {
     if (faded) saved = w->GetMetaAlpha(), w->SetMetaAlpha(0.0f);
     else w->SetMetaAlpha(saved);
     xs_log("status bar %s (meta alpha %d%%)", faded ? "faded" : "shown", (int)(saved * 100.0f));
+}
+
+/* the status bar's taps and focus: off while it is faded (statusbar_fade) */
+static void statusbar_quiet(int quiet) {
+    static ui::Widget *w;
+    static int cur;
+    if (w != s_statusbar) w = s_statusbar, cur = 0; /* a new bar starts active */
+    if (!w || cur == quiet) return;
+    cur = quiet;
+    w->SetActivate(!quiet);
+    set_focus_tree(w, !quiet, 0);
+    static int logs;
+    if (logs++ < 6) xs_log("status bar: taps %s", quiet ? "off (faded)" : "on");
 }
 
 /* one-time dump of the status bar's widgets (hash, children), to find
@@ -4578,6 +5017,8 @@ static ui::Widget *s_strip; /* found again whenever SceShell opens a new home pa
  * the strip leaving for a LiveArea / app, or the strip resting back at home
  * (x 0) for 400 ms after it had moved. */
 static int s_ps_switch;
+static int s_row_vis, s_row_bad;
+static int s_row_trusted; /* seen SceShell hide the store row on close: visible = switcher, always */
 static void ps_switch_poll(float x0) {
     static unsigned old;
     static int moved;
@@ -4617,6 +5058,10 @@ static void ps_switch_poll(float x0) {
         return;
     }
     if (!s_ps_switch) return;
+    /* p42 log: with a trusted row up, these guesses and the row fought every
+     * frame ("off (left home)" / "on (store row still up)", dozens a second).
+     * The row is the authority: the switcher stays on until it is gone or PS */
+    if (s_row_trusted && s_row_vis) return;
     if (x0 <= -480.0f || !s_home->IsVisible()) {
         s_ps_switch = 0;
         xs_log("ps: switcher off (left home)");
@@ -4644,7 +5089,6 @@ static void ps_switch_poll(float x0) {
  * (user: PS on the switcher sometimes left the XMB drawn over the cards).
  * If it is still visible 1 s after the switcher closed, SceShell doesn't
  * hide it on close: stop trusting it. */
-static int s_row_vis, s_row_bad;
 static void hide_store_row(ui::Widget *strip) {
     s_row_vis = 0;
     for (int i = 0; i < strip->GetChildrenNum(); i++) {
@@ -4676,7 +5120,7 @@ static int on_home_page(void) {
                 s_ps_switch = 1;
                 xs_log("ps: switcher on (store row shown)");
             }
-            static int trusted; /* seen SceShell hide it on close: visible = switcher, always */
+            int &trusted = s_row_trusted;
             if (trusted && s_row_vis && !s_ps_switch) {
                 s_ps_switch = 1;
                 xs_log("ps: switcher on (store row still up)");
@@ -5074,10 +5518,84 @@ static void wave_boot_apply(float secs) {
 static unsigned s_lt_count, s_lt_worst, s_lt_over8, s_lt_worst_icons;
 static uint64_t s_lt_sum, s_lt_t0;
 
+/* Who holds the own pool (user: name what eats it, don't guess). The rco's
+ * textures are fixed: 8 category icons 64 px (128 KB), folder 128 px (64),
+ * focus glow (16), swatches, knob, slider, row glow, panel: 236 KB from the
+ * rco files, 512 - 275 at boot. Everything else psp2xmb holds a reference to
+ * is counted here once each; what is left over is not ours (paf's). */
+#define RCO_TEX_KB 109 /* gxt: 8 categories 64 px DXT5 4 KB each, 3 folders 128 px 16 KB each, focus glow 4 + row glow 1, + the PNGs (24) */
+static int s_cat_hd_gxt; /* the selected category's icon came from a DXT5 .gxt (1 byte a pixel) */
+static int surf_kb(graph::Surface *t) { return t ? (t->GetWidth() * t->GetHeight() * 4 + 512) >> 10 : 0; }
+static void log_pool_owners(int used_kb) {
+    graph::Surface *seen[48];
+    int ns = 0, kb[4] = {0, 0, 0, 0}, cnt[4] = {0, 0, 0, 0}; /* list cache, category 96 px, rows outside the cache, crumb */
+    for (int i = 0; i < NCAT_FIXED && s_cat_lo; i++)
+        if (s_cat_lo[i].get() && ns < 48) seen[ns++] = s_cat_lo[i].get(); /* rco */
+    for (int i = 0; i < 3 && s_folder_tex; i++)
+        if (s_folder_tex[i].get() && ns < 48) seen[ns++] = s_folder_tex[i].get(); /* rco */
+    if (!s_cat_lo) /* before cat_hd_update ran: the category icons are still the rco's (test3(2): a row's placeholder counted as 16 KB "outside the cache") */
+        for (int i = 0; i < NCAT_FIXED; i++) {
+            intrusive_ptr<graph::Surface> c;
+            if (s_cat[i]) s_cat[i]->GetTexture(c);
+            if (c.get() && ns < 48) seen[ns++] = c.get();
+        }
+    int rco = ns;
+    /* DXT5 gxt (1 byte a pixel): Sony apps' list icons, wherever they show (a row, the
+     * crumb: test8's -11 KB), and the selected category's gxt */
+    auto dxt = [&](graph::Surface *t, int who) {
+        if (who == 1) return s_cat_hd_gxt;
+        for (int i = 0; i < ICON_CACHE && s_icon_surf; i++)
+            if (s_icon_surf[i].get() == t) return s_icon_app[i] >= 0 && s_icon_app[i] < s_app_count && sys_ps3_name(s_icon_app[i]) ? 1 : 0;
+        return 0;
+    };
+    auto add = [&](graph::Surface *t, int who) {
+        if (!t) return;
+        for (int j = 0; j < ns; j++)
+            if (seen[j] == t) return;
+        if (ns < 48) seen[ns++] = t;
+        kb[who] += dxt(t, who) ? (t->GetWidth() * t->GetHeight() + 512) >> 10 : surf_kb(t), cnt[who]++;
+    };
+    for (int i = 0; i < ICON_CACHE && s_icon_surf; i++) add(s_icon_surf[i].get(), 0);
+    intrusive_ptr<graph::Surface> t;
+    for (int i = 0; i < NCAT_FIXED && s_cat_lo; i++)
+        if (s_cat[i]) s_cat[i]->GetTexture(t), add(t.get(), 1);
+    for (int k = 0; k < ITEM_SLOTS; k++)
+        if (s_item_icons[k]) s_item_icons[k]->GetTexture(t), add(t.get(), 2);
+    if (s_crumb_icon) s_crumb_icon->GetTexture(t), add(t.get(), 3);
+    t = intrusive_ptr<graph::Surface>();
+    int ours = RCO_TEX_KB + kb[0] + kb[1] + kb[2] + kb[3];
+    xs_log("pool: %d KB used = rco %d + list icons %d (%d) + category 96 px %d (%d) + rows' textures outside the cache %d (%d) + crumb %d + not held by psp2xmb %d (%d rco refs known)",
+           used_kb, RCO_TEX_KB, kb[0], cnt[0], kb[1], cnt[1], kb[2], cnt[2], kb[3], used_kb - ours, rco);
+}
+
 /* Step 1 measurement (read only, allocates nothing): free memory at boot, on
  * every leave/return home (+2 s and +10 s later), and every 10 s on the XMB
  * when something moved by 32 KB or more. (System free memory was dropped:
  * in SceShell it is global, in 1 MiB steps, and goes negative.) */
+/* phase 1 (v0.2 audit): the lowest free paf heap, sampled at each decode and
+ * encode's peak (cache thread) and every mem line; test10 dipped to 1265 KB
+ * once and only a lucky mem line saw it */
+static volatile int s_heap_low = 1 << 30;
+static const char *volatile s_heap_low_at = "";
+static int heap_free_kb(void) {
+    memory::HeapAllocator *g = memory::GetGlobalHeapAllocator();
+    return g ? (int)(g->GetFreeSize() >> 10) : -1;
+}
+extern "C" void xs_heap_sample(void) {
+    int f = heap_free_kb();
+    if (f >= 0 && f < s_heap_low) s_heap_low = f, s_heap_low_at = "a decode";
+}
+/* phase 1: each thread's stack, free bytes never touched (SceThreadMgr), once a
+ * session on the first trip away from home; the cache thread logs its own */
+extern "C" int sceKernelGetThreadStackFreeSize(SceUID thid);
+extern "C" int sfx_thread_id(void);
+static void stack_report(void) {
+    SceUID id[3] = {s_tid_log, s_tid_pf, (SceUID)sfx_thread_id()};
+    int kb[3] = {8, 8, 12}, fr[3];
+    for (int i = 0; i < 3; i++) fr[i] = id[i] >= 0 ? sceKernelGetThreadStackFreeSize(id[i]) : -1;
+    xs_log("stack: free of each stack - log %d of %d KB, icon prefetch %d of %d KB, sounds %d of %d KB (bytes: %d %d %d)", fr[0] >> 10, kb[0],
+           fr[1] >> 10, kb[1], fr[2] >> 10, kb[2], fr[0], fr[1], fr[2]);
+}
 static int s_mem_last[3];
 static void log_mem(const char *tag, int force) {
     Framework *fw = Framework::Instance();
@@ -5096,7 +5614,13 @@ static void log_mem(const char *tag, int force) {
     }
     if (!moved) return;
     sceClibMemcpy(s_mem_last, v, sizeof v);
-    xs_log("mem %s: paf heap %d | pool own %d shared %d KB", tag, v[0], v[1], v[2]);
+    if (v[0] >= 0 && v[0] < s_heap_low) s_heap_low = v[0], s_heap_low_at = tag;
+    static int stacks;
+    if (!stacks && !sceClibStrncmp(tag, "away", 4)) stacks = 1, stack_report();
+    xs_log("mem %s: paf heap %d (lowest %d, at %s) | pool own %d shared %d KB", tag, v[0], s_heap_low, s_heap_low_at, v[1], v[2]);
+    if (s_heap_low < 1536) xs_log("mem: warning, paf heap went down to %d KB (at %s)", s_heap_low, s_heap_low_at);
+    s_heap_low = v[0], s_heap_low_at = tag; /* the next line reports the lowest since this one */
+    if (own) log_pool_owners(512 - v[1]);
 }
 static uint64_t s_mem_due[2]; /* +2 s and +10 s samples after a home change */
 static uint64_t s_mem_tick;
@@ -5226,7 +5750,7 @@ static void frame(void *arg) {
             log_mem("no home", 1);
         }
         /* the status bar lives on: give it its input back */
-        if (s_input_owned && s_statusbar) s_statusbar->SetActivate(true), set_focus_tree(s_statusbar, true, 0);
+        statusbar_quiet(0);
         s_input_owned = 0;
         statusbar_fade(0);
         s_xmb_front = 0;
@@ -5291,7 +5815,11 @@ static void frame(void *arg) {
         if (!vis && s_settings_dirty) save_settings_now(); /* leaving home: an app may never give it back */
         if (!vis) s_launch_frames = 0;
         if (vis) read_button_assign(); /* the setting may have changed */
-        if (vis) s_icon_hold_until = now_us() + 800000;
+        /* user (test12: icons slow back from an app): 0.8 s was for icon reads on
+         * the UI thread (p16: 442 ms). Reads are on the prefetch thread now and a
+         * gxt icon loads in ~0.3 ms: 0.2 s, just past SceShell's own page rebuild */
+        if (vis) s_icon_hold_until = now_us() + 200000;
+        if (vis && s_intro_done && s_icons_returns < 6) s_icons_returns++, s_icons_first_t = 0, s_icons_t0 = 0; /* time it again (first 6 returns) */
         if (vis) rescan_if_installed();
         if (vis) update_running_app();
         xs_log("home visible %d", vis);
@@ -5304,10 +5832,9 @@ static void frame(void *arg) {
             uint64_t el = now_us() - s_lt_t0;
             xs_log("layout: icons %u prefetched, %u read on the UI thread; %u rows re-bound (ring slots)", s_pf_hits, s_pf_direct, s_rebinds);
             s_rebinds = 0;
-            xs_log("layout: %u frames, avg %u us, worst %u us (%u icon loads in it), %u over 8 ms; %u.%u fps, wave %s", s_lt_count,
+            xs_log("layout: %u frames, avg %u us, worst %u us (%u icon loads in it), %u over 8 ms; %u.%u fps", s_lt_count,
                    (unsigned)(s_lt_sum / s_lt_count), s_lt_worst, s_lt_worst_icons, s_lt_over8,
-                   el ? (unsigned)(s_lt_count * 1000000ull / el) : 0, el ? (unsigned)(s_lt_count * 10000000ull / el % 10) : 0,
-                   s_wave_off ? "off" : "on");
+                   el ? (unsigned)(s_lt_count * 1000000ull / el) : 0, el ? (unsigned)(s_lt_count * 10000000ull / el % 10) : 0);
             s_lt_count = s_lt_worst = s_lt_over8 = s_lt_worst_icons = 0;
             s_lt_sum = 0;
         }
@@ -5357,13 +5884,26 @@ static void frame(void *arg) {
         /* The D-pad moves SceShell's focus cursor (to the notification
          * corner): no focus anywhere in the status bar or the hidden home
          * page while the XMB has the buttons. */
-        if (s_statusbar) s_statusbar->SetActivate(!owned), set_focus_tree(s_statusbar, !owned, 0);
         s_focus_kept_off = 0;
         set_focus_tree(s_home, !owned, 0);
         xs_log("status bar input %s", owned ? "off" : "on");
         if (!owned) xs_log("focus: home handed back, %d hidden widgets kept unfocusable (no blue frame)", s_focus_kept_off);
     }
     s_input_owned = owned;
+    /* user (p43): the D-pad on a LiveArea still drew Sony's blue focus frame.
+     * X there is ours (livearea_input), so the home tree keeps no focus on a
+     * LiveArea either; it comes back when a title or overlay takes over */
+    {
+        static int la_focus_off;
+        int lf = on_la && !owned;
+        if (lf != la_focus_off) {
+            la_focus_off = lf;
+            if (lf) set_focus_tree(s_home, false, 0);
+            else if (!owned) s_focus_kept_off = 0, set_focus_tree(s_home, true, 0);
+            static int logs;
+            if (logs++ < 6) xs_log("focus: LiveArea %s", lf ? "unfocusable (no blue frame on the D-pad)" : "left, focus back");
+        }
+    }
     strip_touch(owned);
     if (s_strip_snap) { /* a sideways drag on the XMB moved SceShell's strip: back home (at most every 100 ms) */
         static uint64_t snap_t;
@@ -5395,7 +5935,11 @@ static void frame(void *arg) {
         unsigned extra = pad.buttons & 0xFFFF0000u;
         if (extra != last_extra) xs_log("buttons extra 0x%08X", extra), last_extra = extra;
     }
-    statusbar_fade(owned || on_la); /* user: the black status bar off on LiveAreas too */
+    /* user: the black status bar off on LiveAreas too. Faded = no taps
+     * either (review: on a LiveArea the invisible bar still opened Sony's
+     * notifications), and vis (not owned) keeps it off while a launch starts */
+    statusbar_quiet(vis || on_la);
+    statusbar_fade(vis || on_la);
     static int dumped;
     if (owned && !dumped && s_statusbar && s_log_verbose) {
         int lines = 0;
@@ -5409,6 +5953,17 @@ static void frame(void *arg) {
         s_wedit_dirty = 0, s_wedit_t = now_us();
         s_wave_applied = wave_apply(s_wave_preset, 0.0f);
     }
+    if (s_ovr_pending && s_cache_done) { /* a Change Icon pick: one pass for it */
+        s_ovr_pending = 0;
+        s_cache_done = 0;
+        start_cache_thread();
+    }
+    if (s_ovr_refresh >= 0 && s_cache_done && s_icon_surf) { /* its new icon and card are made: drop the old one */
+        for (int i = 0; i < ICON_CACHE; i++)
+            if (s_icon_app[i] == s_ovr_refresh) s_icon_surf[i] = intrusive_ptr<graph::Surface>(), s_icon_app[i] = -1;
+        s_ovr_refresh = -1;
+        lists_changed();
+    }
     if (s_roms_rescan && !s_open_folder) {
         s_roms_rescan = 0;
         s_ux0_dirs = -2;
@@ -5417,6 +5972,7 @@ static void frame(void *arg) {
     if (s_uninst_state == 2) { /* an app was deleted: the lists again */
         s_uninst_state = 0;
         xs_log("delete %s: 0x%08X", s_uninst_id, s_uninst_res);
+        if (s_uninst_res >= 0) sceClibMemcpy(s_drop_id, s_uninst_id, sizeof s_drop_id);
         s_ux0_dirs = -2; /* forces the rescan */
         rescan_if_installed();
     }
@@ -5540,6 +6096,22 @@ static void round_mask(uint8_t *px, int w, int h) {
             q[3] = (uint8_t)(q[3] * a);
         }
 }
+/* user (Dr Slump, a PS1 bubble): an icon with see-through corners already has
+ * its own shape (PS1 case, Taiko): never cut into the circle, either style.
+ * 3 of the 4 corners (3x3 px each) mostly see-through. */
+static int icon_shaped(const uint8_t *px, int w, int h) {
+    if (w < 8 || h < 8) return 0;
+    int clear = 0;
+    for (int c = 0; c < 4; c++) {
+        int x0 = c & 1 ? w - 3 : 0, y0 = c & 2 ? h - 3 : 0;
+        unsigned a = 0;
+        for (int y = y0; y < y0 + 3; y++)
+            for (int x = x0; x < x0 + 3; x++) a += px[(y * w + x) * 4 + 3];
+        clear += a / 9 < 64;
+    }
+    return clear >= 3;
+}
+static int s_shaped_logged;
 static int s_convert_round; /* set by the caller for icons */
 
 static int convert_to_cache(const char *path, const char *cache_name, int shrink) {
@@ -5562,6 +6134,7 @@ static int convert_to_cache(const char *path, const char *cache_name, int shrink
                 if (sceIoRead(rf, hdr, 8) == 8 && hdr[0] == 'X' && hdr[1] == 'R') w = hdr[4] | hdr[5] << 8, h = hdr[6] | hdr[7] << 8;
                 uint8_t *px = w > 0 && h > 0 && w <= 128 && h <= 128 ? (uint8_t *)sce_paf_malloc(w * h * 4) : NULL;
                 if (px && sceIoRead(rf, px, w * h * 4) == w * h * 4) ok = png_write_rgba(cache, px, w, h) == 0;
+                if (ok) gxt_write_rgba(cache, px, w, h);
                 sceIoClose(rf);
                 if (px) sce_paf_free(px);
                 if (ok) {
@@ -5590,15 +6163,50 @@ static int convert_to_cache(const char *path, const char *cache_name, int shrink
         xs_log("png %s: cannot decode", path);
         return 0;
     }
+    if (shrink == 1 && (w > 64 || h > 64)) { /* a PS1 ICON0 (80 px): 64 px like every list icon (16 KB in the pool, not 25) */
+        int rw = 64, rh = (h * 64 + w / 2) / w;
+        if (rh > 64) rh = 64, rw = (w * 64 + h / 2) / h;
+        uint8_t *t = (uint8_t *)sce_paf_malloc(rw * rh * 4);
+        if (t) rgba_resize(px, w, h, t, rw, rh), sce_paf_free(px), px = t, w = rw, h = rh;
+    }
     if (s_convert_round) {
-        round_mask(px, w, h); /* the bubble circle, as before the rounded-square change (106452b^) */
+        if (icon_shaped(px, w, h)) {
+            if (s_shaped_logged++ < 10) xs_log("icons: %s keeps its own shape (see-through corners), no circle", path);
+        } else
+            round_mask(px, w, h); /* the bubble circle, as before the rounded-square change (106452b^) */
         s_icons_kept++;
     }
     int r = png_write_rgba(cache, px, w, h);
+    if (r == 0) gxt_write_rgba(cache, px, w, h);
     sce_paf_free(px);
     return r == 0;
 }
 
+/* The PNG's pixels as an uncompressed gxt beside it (<name>.gxt): format
+ * U8U8U8U8_ARGB (bytes B G R A), linear, one mip. Width padded to 8 texels
+ * (transparent, image centred) for the GPU's linear stride. Cache thread only. */
+static void gxt_write_rgba(const char *png_path, const uint8_t *px, int w, int h) {
+    char p[96];
+    int n = sceClibSnprintf(p, sizeof p, "%s", png_path);
+    if (n < 5 || sceClibMemcmp(p + n - 4, ".png", 4)) return;
+    sceClibMemcpy(p + n - 4, ".gxt", 4);
+    int pw = (w + 7) & ~7, ox = (pw - w) / 2, data = pw * h * 4;
+    uint8_t *b = (uint8_t *)sce_paf_malloc(64 + data);
+    if (!b) return;
+    sceClibMemset(b, 0, 64 + data);
+    uint32_t hd[16] = {0x00545847u /* "GXT\0" */, 0x10000003u, 1, 64, (uint32_t)data, 0, 0, 0,
+                       64, (uint32_t)data, 0xFFFFFFFFu, 0, 0x60000000u /* linear */, 0x0C001000u /* U8U8U8U8_ARGB */,
+                       (uint32_t)pw | (uint32_t)h << 16, 1 /* mips */};
+    sceClibMemcpy(b, hd, 64);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const uint8_t *s = px + (y * w + x) * 4;
+            uint8_t *d = b + 64 + (y * pw + x + ox) * 4;
+            d[0] = s[2], d[1] = s[1], d[2] = s[0], d[3] = s[3];
+        }
+    write_file(p, (const char *)b, 64 + data);
+    sce_paf_free(b);
+}
 /* Loads a converted image from the cache. Main thread; never converts
  * (that is the cache thread's job), so it never stalls the UI. */
 static intrusive_ptr<graph::Surface> load_cached(const char *cache_name) {
@@ -5607,17 +6215,501 @@ static intrusive_ptr<graph::Surface> load_cached(const char *cache_name) {
     return load_png_file(cache);
 }
 
+/* ---------- LiveArea Start cards (Icon style test) ----------
+ * The app's <gate><startup-image> (280x158), else startup.png, else its
+ * icon0 on a dark card: 80x45 PNGs, made once on the cache thread. All the
+ * decoding is in paf's heap (sce_paf_malloc); the texture pool only ever
+ * sees the finished 80x45 card (14 KB), loaded like any icon. */
+#define CARD_PX_W 80
+#define CARD_PX_H 45
+static int s_cards_gate, s_cards_failed;
+static uint8_t *read_whole(const char *path, int *len, int max) { /* + a NUL after the data */
+    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd < 0) return NULL;
+    int n = (int)sceIoLseek(fd, 0, SCE_SEEK_END);
+    sceIoLseek(fd, 0, SCE_SEEK_SET);
+    uint8_t *b = n > 0 && n <= max ? (uint8_t *)sce_paf_malloc(n + 1) : NULL;
+    if (b && sceIoRead(fd, b, n) != n) sce_paf_free(b), b = NULL;
+    sceIoClose(fd);
+    if (b) b[n] = 0, *len = n;
+    return b;
+}
+/* the file named by <gate><startup-image> in the app's template.xml (plain in
+ * ur0:appmeta for every installed app; retail ux0 copies are encrypted) */
+static int gate_path(int app, char *out, int size) {
+    static const char *const dirs[3] = {"ur0:appmeta/%s/livearea/contents/", "ux0:app/%s/sce_sys/livearea/contents/", "vs0:app/%s/sce_sys/livearea/contents/"};
+    char dir[64], p[96];
+    SceIoStat st;
+    for (int d = 0; d < 3; d++) {
+        if ((d == 1 && s_apps[app].system) || (d == 2 && !s_apps[app].system)) continue;
+        sceClibSnprintf(dir, sizeof dir, dirs[d], s_apps[app].id);
+        sceClibSnprintf(p, sizeof p, "%stemplate.xml", dir);
+        int n = 0;
+        char *x = (char *)read_whole(p, &n, 64 * 1024);
+        if (x) {
+            const char *g = sceClibStrstr(x, "<gate");
+            const char *s = g ? sceClibStrstr(g, "<startup-image") : NULL;
+            while (s && *s && *s != '>') s++;
+            int found = 0;
+            if (s && *s == '>') {
+                s++;
+                while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+                const char *e = s;
+                while (*e && *e != '<' && *e != ' ' && *e != '\r' && *e != '\n') e++;
+                int len = (int)(e - s);
+                if (len > 0 && len < 40) {
+                    sceClibSnprintf(out, size, "%s%.*s", dir, len, s);
+                    found = sceIoGetstat(out, &st) >= 0;
+                }
+            }
+            sce_paf_free(x);
+            if (found) return 1;
+        }
+        sceClibSnprintf(out, size, "%sstartup.png", dir);
+        if (sceIoGetstat(out, &st) >= 0) return 1;
+    }
+    return 0;
+}
+/* a PNG decoded about 1.5x bigger than tw x th (the box shrink keeps
+ * the heap small: a 280x158 gate is decoded at 140x79) */
+static uint8_t *decode_near(const char *path, int tw, int th, int *w, int *h) {
+    int n = 0;
+    uint8_t *data = read_whole(path, &n, 2 * 1024 * 1024);
+    if (!data) return NULL;
+    int f = 1;
+    if (n > 24 && !sceClibMemcmp(data + 12, "IHDR", 4)) {
+        int iw = data[16] << 24 | data[17] << 16 | data[18] << 8 | data[19], ih = data[20] << 24 | data[21] << 16 | data[22] << 8 | data[23];
+        int fw = iw / (tw * 3 / 2), fh = ih / (th * 3 / 2);
+        f = fw < fh ? fw : fh;
+        if (f < 1) f = 1;
+    }
+    uint8_t *px = png_decode_rgba(data, n, w, h, f);
+    sce_paf_free(data);
+    return px;
+}
+/* w x h fitted inside bw x bh, one scale for both axes (never stretched) */
+static void fit_box(int w, int h, int bw, int bh, int *rw, int *rh) {
+    *rw = bw, *rh = (h * bw + w / 2) / w;
+    if (*rh > bh) *rh = bh, *rw = (w * bh + h / 2) / h;
+    if (*rw < 1) *rw = 1;
+    if (*rh < 1) *rh = 1;
+}
+static int s_cards_odd; /* logged images that are not 16:9 */
+static int card_from_gate(const char *path, uint8_t *card) {
+    int w = 0, h = 0;
+    uint8_t *px = decode_near(path, CARD_PX_W, CARD_PX_H, &w, &h);
+    if (!px) return 0;
+    /* fit, never stretched (user: Browser is the reference); see-through parts stay see-through */
+    int rw, rh;
+    fit_box(w, h, CARD_PX_W, CARD_PX_H, &rw, &rh);
+    if ((rw < CARD_PX_W - 2 || rh < CARD_PX_H - 2) && s_cards_odd++ < 10) xs_log("cards: %s is %dx%d (not 16:9), fitted %dx%d, centred, not stretched", path, w, h, rw, rh);
+    uint8_t *t = (uint8_t *)sce_paf_malloc(rw * rh * 4);
+    if (t) {
+        rgba_resize(px, w, h, t, rw, rh);
+        int ox = (CARD_PX_W - rw) / 2, oy = (CARD_PX_H - rh) / 2;
+        for (int y = 0; y < rh; y++) sceClibMemcpy(card + ((oy + y) * CARD_PX_W + ox) * 4, t + y * rw * 4, rw * 4);
+        sce_paf_free(t);
+    }
+    sce_paf_free(px);
+    return t != NULL;
+}
+/* no gate image: the app's own icon, 41 px (not enlarged), centred on a dark
+ * card. Vita icon0s get the bubble circle; PS3 icon files keep their shape.
+ * A non-square icon is fitted inside the 41 px square, never squashed. */
+static int card_from_icon(const char *path, uint8_t *card, int circle, int backing) {
+#define CARD_ICON 41 /* the icon at 1:1, 2 px inside the card's height */
+    int w = 0, h = 0;
+    uint8_t *px = decode_near(path, CARD_ICON, CARD_ICON, &w, &h);
+    if (!px) return 0;
+    uint8_t *t = (uint8_t *)sce_paf_malloc(CARD_ICON * CARD_ICON * 4);
+    int rw, rh;
+    fit_box(w, h, CARD_ICON, CARD_ICON, &rw, &rh);
+    uint8_t *f = (uint8_t *)sce_paf_malloc(rw * rh * 4);
+    if (!t || !f) {
+        if (t) sce_paf_free(t);
+        if (f) sce_paf_free(f);
+        sce_paf_free(px);
+        return 0;
+    }
+    rgba_resize(px, w, h, f, rw, rh);
+    sce_paf_free(px);
+    sceClibMemset(t, 0, CARD_ICON * CARD_ICON * 4);
+    int fx = (CARD_ICON - rw) / 2, fy = (CARD_ICON - rh) / 2;
+    for (int y = 0; y < rh; y++) sceClibMemcpy(t + ((fy + y) * CARD_ICON + fx) * 4, f + y * rw * 4, rw * 4);
+    sce_paf_free(f);
+    if (rw != rh && s_cards_odd++ < 10) xs_log("cards: %s is %dx%d (not square), fitted %dx%d inside the %d px icon", path, w, h, rw, rh, CARD_ICON);
+    if (circle && !icon_shaped(t, CARD_ICON, CARD_ICON)) round_mask(t, CARD_ICON, CARD_ICON); /* the bubble circle, as the icon is drawn on the Vita (own-shape icons: as drawn) */
+    for (int y = 0; y < CARD_PX_H && backing; y++) /* the dark card: black 40%, a faint light edge */
+        for (int x = 0; x < CARD_PX_W; x++) {
+            uint8_t *q = card + (y * CARD_PX_W + x) * 4;
+            int edge = x == 0 || y == 0 || x == CARD_PX_W - 1 || y == CARD_PX_H - 1;
+            q[0] = q[1] = q[2] = edge ? 255 : 0;
+            q[3] = edge ? 36 : 102;
+        }
+    int ox = (CARD_PX_W - CARD_ICON) / 2, oy = (CARD_PX_H - CARD_ICON) / 2;
+    for (int y = 0; y < CARD_ICON; y++)
+        for (int x = 0; x < CARD_ICON; x++) { /* the icon over the card */
+            const uint8_t *sp = t + (y * CARD_ICON + x) * 4;
+            uint8_t *d = card + ((oy + y) * CARD_PX_W + ox + x) * 4;
+            unsigned sa = sp[3], da = d[3] * (255 - sa) / 255, oa = sa + da;
+            if (!oa) continue;
+            for (int c = 0; c < 3; c++) d[c] = (uint8_t)((sp[c] * sa + d[c] * da) / oa);
+            d[3] = (uint8_t)oa;
+        }
+    sce_paf_free(t);
+    return 1;
+}
+static int s_cards_icon, s_bubbles_logged;
+/* an Adrenaline bubble (PSP / PS1 game): PSPEMU title ID, or ABM's boot file */
+static int is_bubble(int app) {
+    if (s_apps[app].system) return 0;
+    if (!sceClibStrncmp(s_apps[app].id, "PSPEMU", 6)) return 1;
+    char bb[64];
+    SceIoStat st;
+    sceClibSnprintf(bb, sizeof bb, "ux0:app/%s/data/boot.bin", s_apps[app].id);
+    if (sceIoGetstat(bb, &st) >= 0) return 1;
+    sceClibSnprintf(bb, sizeof bb, "ux0:app/%s/data/boot.inf", s_apps[app].id);
+    return sceIoGetstat(bb, &st) >= 0;
+}
+/* ---------- PS1 bubbles: the game's own ICON0 (the case) ----------
+ * user: a PS1 bubble's icon0.png is the bubble manager's remake; the real
+ * pictures are inside the game's EBOOT.PBP. The bubble's data/boot.bin (or
+ * boot.inf) names that file: its first "<dev>:/...pbp" text. CATEGORY "ME" in
+ * its PARAM.SFO = PS1. ICON0 is a PNG in the PBP, copied as it is to
+ * CACHE_DIR <id>_ps1i.png; both styles show it uncut. Cache thread only. */
+static int bubble_pbp(int app, char *out, int size) {
+    static const char *const f[2] = {"ux0:app/%s/data/boot.bin", "ux0:app/%s/data/boot.inf"};
+    char p[64];
+    for (int i = 0; i < 2; i++) {
+        sceClibSnprintf(p, sizeof p, f[i], s_apps[app].id);
+        int n = 0;
+        char *b = (char *)read_whole(p, &n, 8192);
+        if (!b) continue;
+        int found = 0;
+        for (int k = 0; k + 5 < n && !found; k++) {
+            if (b[k] < 'a' || b[k] > 'z') continue;
+            int d = k;
+            while (d < n && d - k < 5 && b[d] >= 'a' && b[d] <= 'z') d++;
+            while (d < n && d - k < 6 && b[d] >= '0' && b[d] <= '9') d++;
+            if (d >= n || b[d] != ':' || (k && b[k - 1] >= 'a' && b[k - 1] <= 'z')) continue;
+            int e = d;
+            while (e < n && b[e] && b[e] != '\r' && b[e] != '\n' && b[e] != '"') e++;
+            int len = e - k;
+            if (len < 8 || len > 200) continue;
+            const char *x = b + e - 4;
+            if (x[0] != '.' || (x[1] | 32) != 'p' || (x[2] | 32) != 'b' || (x[3] | 32) != 'p') continue;
+            /* ms0: is Adrenaline's memory stick: ux0:pspemu (or uma0 / imc0) */
+            const char *rest = b + d + 1;
+            int rl = e - d - 1;
+            static const char *const roots[3] = {"ux0:pspemu", "uma0:pspemu", "imc0:pspemu"};
+            SceIoStat st;
+            if (d - k == 3 && !sceClibMemcmp(b + k, "ms0", 3)) {
+                for (int r = 0; r < 3 && !found; r++) {
+                    sceClibSnprintf(out, size, "%s%s%.*s", roots[r], *rest == '/' ? "" : "/", rl, rest);
+                    found = sceIoGetstat(out, &st) >= 0;
+                }
+            } else {
+                sceClibSnprintf(out, size, "%.*s", len, b + k);
+                found = sceIoGetstat(out, &st) >= 0;
+            }
+        }
+        sce_paf_free(b);
+        if (found) return 1;
+    }
+    return 0;
+}
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static void pbp_copy(SceUID fd, uint32_t off, uint32_t end, const char *to) {
+    if (end <= off || end - off > 512 * 1024) return;
+    uint8_t *b = (uint8_t *)sce_paf_malloc(end - off);
+    if (!b) return;
+    sceIoLseek(fd, off, SCE_SEEK_SET);
+    if (sceIoRead(fd, b, end - off) == (int)(end - off) && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') write_file(to, (const char *)b, (int)(end - off));
+    sce_paf_free(b);
+}
+static int s_ps1_logged;
+/* 1: a PS1 bubble; its ICON0 in the cache */
+static int ps1_extract(int app) {
+    if (!is_bubble(app)) return 0;
+    char icon[64], pbp[200];
+    sceClibSnprintf(icon, sizeof icon, CACHE_DIR "%s_ps1i.png", s_apps[app].id);
+    SceIoStat st;
+    if (sceIoGetstat(icon, &st) >= 0) return 1;
+    char no[64]; /* checked before, not PS1: an empty marker, so its boot file is read once, not every boot */
+    sceClibSnprintf(no, sizeof no, CACHE_DIR "%s_notps1", s_apps[app].id);
+    if (sceIoGetstat(no, &st) >= 0) return 0;
+    if (!bubble_pbp(app, pbp, sizeof pbp)) {
+        if (s_ps1_logged++ < 12) xs_log("ps1: %s: no .pbp named in its data/boot.bin or boot.inf (PSP ISO, or not found), remembered", s_apps[app].id);
+        write_file(no, "", 0);
+        return 0;
+    }
+    SceUID fd = sceIoOpen(pbp, SCE_O_RDONLY, 0);
+    if (fd < 0) return 0;
+    uint8_t h[40], sfo[2048];
+    int ps1 = 0;
+    if (sceIoRead(fd, h, 40) == 40 && !h[0] && h[1] == 'P' && h[2] == 'B' && h[3] == 'P') {
+        uint32_t o[8];
+        for (int i = 0; i < 8; i++) o[i] = le32(h + 8 + i * 4);
+        int sl = o[1] > o[0] && o[1] - o[0] <= sizeof sfo ? (int)(o[1] - o[0]) : 0;
+        sceIoLseek(fd, o[0], SCE_SEEK_SET);
+        if (sl >= 20 && sceIoRead(fd, sfo, sl) == sl && sfo[1] == 'P' && sfo[2] == 'S' && sfo[3] == 'F') {
+            uint32_t kt = le32(sfo + 8), dt = le32(sfo + 12), ne = le32(sfo + 16);
+            for (uint32_t i = 0; i < ne && 20 + i * 16 + 16 <= (uint32_t)sl; i++) {
+                const uint8_t *e = sfo + 20 + i * 16;
+                uint32_t ko = kt + (e[0] | e[1] << 8), dofs = dt + le32(e + 12);
+                if (ko + 9 <= (uint32_t)sl && dofs + 2 <= (uint32_t)sl && !sceClibMemcmp(sfo + ko, "CATEGORY", 9))
+                    ps1 = sfo[dofs] == 'M' && sfo[dofs + 1] == 'E';
+            }
+        }
+        if (ps1) pbp_copy(fd, o[1], o[2], icon);
+    }
+    sceIoClose(fd);
+    if (!ps1) write_file(no, "", 0);
+    if (s_ps1_logged++ < 12)
+        xs_log("ps1: %s -> %s: %s", s_apps[app].id, pbp, ps1 ? (sceIoGetstat(icon, &st) >= 0 ? "PS1, ICON0 copied" : "PS1, no ICON0 in it") : "not PS1 (PSP)");
+    return ps1 && sceIoGetstat(icon, &st) >= 0;
+}
+
+/* XMB Style: every app gets an 80x45 card, its gate image or its icon on a
+ * dark card; 0 only when neither decodes (then main's icon) */
+static int card_convert(int app, int ps1) {
+    char cache[96], path[96];
+    sceClibSnprintf(cache, sizeof cache, CACHE_DIR "%s_xmb80i.png", s_apps[app].id);
+    SceIoStat st;
+    if (sceIoGetstat(cache, &st) >= 0) return 1;
+    char no[64]; /* test9: OPBA00001 retried on every pass (failed 1 -> 5): an empty marker, tried once */
+    sceClibSnprintf(no, sizeof no, CACHE_DIR "%s_nocard", s_apps[app].id);
+    if (sceIoGetstat(no, &st) >= 0) return 0;
+    char wc[64]; /* build 244: a PS1 game's wide custom picture was dropped for the case */
+    sceClibSnprintf(wc, sizeof wc, OVR_DIR "%s_card.png", s_apps[app].id);
+    if (ps1 && sceIoGetstat(wc, &st) >= 0) ps1 = 0, xs_log("cards: %s PS1 with a wide custom picture: the full card", s_apps[app].id);
+    if (ps1) { /* user: PS1 games in PS3 Style exactly as in Vita Style: the game's case icon, uncut, no card */
+        char ic[64];
+        sceClibSnprintf(ic, sizeof ic, CACHE_DIR "%s_round64e.png", s_apps[app].id);
+        int n = 0;
+        uint8_t *b = read_whole(ic, &n, 64 * 1024);
+        if (!b) return 0;
+        write_file(cache, (const char *)b, n), sce_paf_free(b);
+        { /* and its zero-decode gxt */
+            char cg[96];
+            int cl = sceClibSnprintf(cg, sizeof cg, "%s", cache), il = sceClibStrnlen(ic, sizeof ic);
+            sceClibMemcpy(cg + cl - 4, ".gxt", 4), sceClibMemcpy(ic + il - 4, ".gxt", 4);
+            uint8_t *g = read_whole(ic, &n, 64 * 1024);
+            if (g) write_file(cg, (const char *)g, n), sce_paf_free(g);
+        }
+        if (s_bubbles_logged++ < 12) xs_log("cards: %s PS1: its case icon, as in Vita Style (no card)", s_apps[app].id);
+        return sceIoGetstat(cache, &st) >= 0;
+    }
+    uint8_t *card = (uint8_t *)sce_paf_malloc(CARD_PX_W * CARD_PX_H * 4);
+    if (!card) return 0;
+    sceClibMemset(card, 0, CARD_PX_W * CARD_PX_H * 4);
+    uint64_t t0 = now_us();
+    int kind = 0;
+    char ip[96];
+    icon_src_path(app, ip, sizeof ip);
+    int bubble = is_bubble(app);
+    int ovr = !sceClibStrncmp(ip, OVR_DIR, sizeof OVR_DIR - 1);
+    if (ovr) { /* the user's own icon: a wide one fills the card; else on a dark card. Never the old gate */
+        SceIoStat cs;
+        sceClibSnprintf(path, sizeof path, OVR_DIR "%s_card.png", s_apps[app].id);
+        if (sceIoGetstat(path, &cs) >= 0 && card_from_gate(path, card)) kind = 1;
+        else {
+            sceClibMemset(card, 0, CARD_PX_W * CARD_PX_H * 4);
+            sceClibSnprintf(path, sizeof path, "%s", ip);
+            if (card_from_icon(path, card, 1, 1)) kind = 2;
+        }
+    } else if (bubble && gate_path(app, path, sizeof path) && card_from_gate(path, card)) kind = 1; /* PSP: its rectangle */
+    else if (bubble && card_from_gate(ip, card)) kind = 3, sceClibSnprintf(path, sizeof path, "%s", ip);
+    else if (!s_apps[app].system && gate_path(app, path, sizeof path) && card_from_gate(path, card)) kind = 1;
+    else { /* no gate, and Sony's apps (user: their gates are the icon enlarged): the Browser look, the icon at 41 px on the card */
+        sceClibMemset(card, 0, CARD_PX_W * CARD_PX_H * 4);
+        sceClibSnprintf(path, sizeof path, "%s", ip);
+        if (card_from_icon(path, card, !sys_ps3_name(app), 1)) kind = 2;
+    }
+    if (bubble && s_bubbles_logged++ < 12)
+        xs_log("cards: %s bubble: %s", s_apps[app].id, kind == 1 ? "PSP, its gate" : kind == 3 ? "its own icon" : "fallback");
+    int ok = kind && png_write_rgba(cache, card, CARD_PX_W, CARD_PX_H) == 0;
+    if (ok) gxt_write_rgba(cache, card, CARD_PX_W, CARD_PX_H);
+    sce_paf_free(card);
+    if (!kind) write_file(no, "", 0);
+    if (!ok && !s_cards_failed++) xs_log("cards: %s not made (last tried %s), main's icon instead, remembered", s_apps[app].id, path);
+    else if (ok && kind == 1 && !s_cards_gate++) xs_log("cards: first from %s, %u ms", path, (unsigned)((now_us() - t0) / 1000));
+    else if (ok && kind == 2 && !s_cards_icon++) xs_log("cards: first icon card from %s (no gate image)", path);
+    return ok;
+}
+
 /* ---------- cache thread: converts every app's icon and background once ---------- */
 
+static void icon_cache_name_png(int app, char *out, int size);
+/* user (test): game icons and cards as uncompressed gxt next to their PNG, so the
+ * list copies the pixels instead of unpacking a PNG (test8: 5-6 ms worst frames) */
 static void icon_cache_name(int app, char *out, int size) {
-    if (sys_ps3_name(app)) sceClibSnprintf(out, size, "%s_ps3n.png", s_apps[app].id); /* PS3 icon: no circle */
-    else sceClibSnprintf(out, size, "%s_round64b.png" /* the bubble circle; rebuilt from <id>_r64.raw when that is there */, s_apps[app].id);
+    icon_cache_name_png(app, out, size);
+    int n = sceClibStrnlen(out, size);
+    if (!s_gxt_bad && !sys_ps3_name(app) && n > 4 && !sceClibMemcmp(out + n - 4, ".png", 4)) sceClibMemcpy(out + n - 4, ".gxt", 4);
 }
+static void icon_cache_name_png(int app, char *out, int size) {
+    if (sys_ps3_name(app)) sceClibSnprintf(out, size, "%s_ps3.gxt", s_apps[app].id); /* user: Sony's apps = their PS3 icon, as Sony does: a 64 px DXT5 gxt (4 KB), both styles, no circle, no card */
+    else if (s_icon_card && !s_apps[app].card_failed) sceClibSnprintf(out, size, "%s_xmb80i.png", s_apps[app].id); /* PS3 Style card (same name card_convert writes) */
+    else sceClibSnprintf(out, size, "%s_round64e.png" /* the bubble circle; PS1 bubbles: their case icon uncut (e: made again once for that) */, s_apps[app].id);
+}
+/* the Vita Style icon's file, whatever style is on (the cache thread makes both) */
+static void round_cache_name(int app, char *out, int size) { sceClibSnprintf(out, size, "%s_round64e.png", s_apps[app].id); }
 static void bg_cache_name(int app, char *out, int size) { sceClibSnprintf(out, size, "%s_pic480.png", s_apps[app].id); }
 
+/* the cache's layout version: a build that changes cached files bumps it, and
+ * the old files are all deleted once (not ~10 removes per app every boot) */
+#define CACHE_VERSION "2" /* 2: icons and cards also as gxt */
+static void cache_wipe_if_old(void) {
+    int n = 0;
+    char *v = (char *)read_whole(CACHE_DIR "version.txt", &n, 16);
+    int same = v && n == (int)sizeof CACHE_VERSION - 1 && !sceClibMemcmp(v, CACHE_VERSION, n);
+    if (v) sce_paf_free(v);
+    if (same) return;
+    int gone = 0;
+    SceUID d = sceIoDopen(CACHE_DIR);
+    if (d >= 0) {
+        SceIoDirent e;
+        char p[96];
+        while (sceIoDread(d, &e) > 0) {
+            if (SCE_S_ISDIR(e.d_stat.st_mode)) continue;
+            sceClibSnprintf(p, sizeof p, CACHE_DIR "%s", e.d_name);
+            gone += sceIoRemove(p) >= 0;
+        }
+        sceIoDclose(d);
+    }
+    write_file(CACHE_DIR "version.txt", CACHE_VERSION, sizeof CACHE_VERSION - 1);
+    xs_log("cache: layout %s, %d old files deleted once", CACHE_VERSION, gone);
+}
+/* user (test10 reboot: 4 icons up 10 s after home): with nothing changed the
+ * pass only asks the card ~250 times whether files exist, while the rows' icon
+ * reads wait behind it. A full pass leaves done.txt: the apps.bin key, the cache
+ * layout, then "<TITLEID> <icon failed><card failed>" for each app that failed.
+ * Same key at boot: the flags come back from it and the pass is skipped. */
+#define CACHE_DONE CACHE_DIR "done.txt"
+static void cache_done_key(char *k, int n) { sceClibSnprintf(k, n, "%08X %s\n", (unsigned)s_apps_key, CACHE_VERSION); }
+static int cache_done_load(void) {
+    if (!s_apps_key) return 0;
+    char k[32];
+    cache_done_key(k, sizeof k);
+    int kn = sceClibStrnlen(k, sizeof k), n = 0;
+    char *b = (char *)read_whole(CACHE_DONE, &n, 16 * 1024);
+    if (!b) return 0;
+    int ok = n >= kn && !sceClibMemcmp(b, k, kn), failed = 0;
+    for (char *l = b + kn; ok && *l;) {
+        char *e = l;
+        while (*e && *e != '\n') e++;
+        if (e - l >= 12 && l[9] == ' ')
+            for (int i = 0; i < s_app_count; i++)
+                if (!sceClibMemcmp(s_apps[i].id, l, 9)) {
+                    s_apps[i].icon_failed = l[10] == '1', s_apps[i].card_failed = l[11] == '1', failed++;
+                    break;
+                }
+        l = *e ? e + 1 : e;
+    }
+    sce_paf_free(b);
+    if (ok) xs_log("cache: nothing changed since the last full pass, skipped (%d apps' failures remembered)", failed);
+    return ok;
+}
+static void cache_done_save(void) {
+    if (!s_apps_key) return;
+    Scratch o(8192);
+    if (!o.p) return;
+    cache_done_key(o.p, o.n);
+    int n = sceClibStrnlen(o.p, o.n);
+    for (int i = 0; i < s_app_count && n < o.n - 16; i++)
+        if (s_apps[i].system != 3 && s_apps[i].system != 2 && (s_apps[i].icon_failed || s_apps[i].card_failed))
+            n += sceClibSnprintf(o.p + n, o.n - n, "%.9s %d%d\n", s_apps[i].id, s_apps[i].icon_failed ? 1 : 0, s_apps[i].card_failed ? 1 : 0);
+    write_file(CACHE_DONE, o.p, n);
+}
+/* cache thread: the pick made into OVR_DIR/<id>.png (128x128, fitted, see-through
+ * edges), the app's old icon and card dropped so this pass makes them again.
+ * Over 320x320 worth of pixels (or a side over 512) is refused before decoding:
+ * build 244, a 500x500 pick took the paf heap from 2296 to 1316 KB (the whole
+ * image is inflated at once, 4 bytes a pixel). 320x320 is ~400 KB. */
+/* s_ovr_src fitted inside bw x bh (never stretched) and written to dst;
+ * pad: centred on a see-through bw x bh canvas, else just the fitted size */
+static int ovr_fit(const char *dst, int bw, int bh, int pad) {
+    int dw = 0, dh = 0, rw = 0, rh = 0;
+    uint8_t *px = decode_near(s_ovr_src, bw, bh, &dw, &dh);
+    if (px) fit_box(dw, dh, bw, bh, &rw, &rh);
+    uint8_t *f = px ? (uint8_t *)sce_paf_malloc(rw * rh * 4) : NULL;
+    uint8_t *c = f && pad ? (uint8_t *)sce_paf_malloc(bw * bh * 4) : NULL;
+    int ok = 0;
+    if (f && (c || !pad)) {
+        rgba_resize(px, dw, dh, f, rw, rh);
+        if (pad) {
+            sceClibMemset(c, 0, bw * bh * 4);
+            int fx = (bw - rw) / 2, fy = (bh - rh) / 2;
+            for (int y = 0; y < rh; y++) sceClibMemcpy(c + ((fy + y) * bw + fx) * 4, f + y * rw * 4, rw * 4);
+            ok = png_write_rgba(dst, c, bw, bh) == 0;
+        } else ok = png_write_rgba(dst, f, rw, rh) == 0;
+    }
+    if (c) sce_paf_free(c);
+    if (f) sce_paf_free(f);
+    if (px) sce_paf_free(px);
+    return ok;
+}
+static void ovr_apply(void) {
+    int app = s_ovr_app;
+    if (app < 0 || app >= s_app_count) return;
+    s_ovr_app = -1;
+    const char *id = s_apps[app].id;
+    /* build 245: a refused pick wiped the last good one's wide card; now nothing is touched */
+    uint8_t hd[24];
+    int w = 0, h = 0;
+    SceUID fd = s_ovr_src[0] ? sceIoOpen(s_ovr_src, SCE_O_RDONLY, 0) : -1;
+    if (fd >= 0) {
+        if (sceIoRead(fd, hd, 24) == 24 && hd[1] == 'P' && hd[2] == 'N' && hd[3] == 'G')
+            w = hd[16] << 24 | hd[17] << 16 | hd[18] << 8 | hd[19], h = hd[20] << 24 | hd[21] << 16 | hd[22] << 8 | hd[23];
+        sceIoClose(fd);
+    }
+    if (s_ovr_src[0] && (w <= 0 || h <= 0 || w > 512 || h > 512 || w * h > 320 * 320)) {
+        xs_log("custom icon: %s refused (%d x %d; PNG up to 320 x 320, or as many pixels, e.g. 320 x 176)", s_ovr_src, w, h);
+        return;
+    }
+    char p[96];
+    static const char *const k_old[5] = {"%s_round64e.png", "%s_round64e.gxt", "%s_xmb80i.png", "%s_xmb80i.gxt", "%s_nocard"};
+    for (int k = 0; k < 5; k++) {
+        char f[32];
+        sceClibSnprintf(f, sizeof f, k_old[k], id);
+        sceClibSnprintf(p, sizeof p, CACHE_DIR "%s", f);
+        sceIoRemove(p);
+    }
+    s_apps[app].icon_failed = s_apps[app].card_failed = 0;
+    s_ovr_refresh = app;
+    char dst[64];
+    sceClibSnprintf(dst, sizeof dst, OVR_DIR "%s_card.png", id);
+    sceIoRemove(dst); /* the last pick's wide card, if any */
+    sceClibSnprintf(dst, sizeof dst, OVR_DIR "%s.png", id);
+    if (!s_ovr_src[0]) {
+        sceIoRemove(dst);
+        xs_log("custom icon: %s back to its own icon", id);
+        return;
+    }
+    uint64_t t0 = now_us();
+    sceIoMkdir(OVR_DIR, 0777);
+    int ok = ovr_fit(dst, 128, 128, 1);
+    xs_log("custom icon: %s -> %s %s (%d x %d, %u ms)", s_ovr_src, dst, ok ? "made" : "FAILED", w, h, (unsigned)((now_us() - t0) / 1000));
+    if (ok && w * 2 >= h * 3) { /* user: a wide picture fills the PS3 Style card, as a gate does */
+        sceClibSnprintf(dst, sizeof dst, OVR_DIR "%s_card.png", id);
+        int cok = ovr_fit(dst, 160, 90, 0);
+        xs_log("custom icon: wide, %s %s for the PS3 Style card", dst, cok ? "made" : "FAILED");
+    }
+}
 static int cache_thread(SceSize, void *) {
     sceIoMkdir("ux0:data/psp2xmb", 0777);
     sceIoMkdir(CACHE_DIR, 0777);
+    cache_wipe_if_old();
+    int picked = s_ovr_app >= 0;
+    ovr_apply();
+    if (!picked && cache_done_load()) {
+        s_cache_skipped = 1;
+        s_cache_gen++;
+        s_cache_done = 1;
+        return sceKernelExitDeleteThread(0);
+    }
+    s_cache_skipped = 0;
     char path[64], name[32];
     int made = 0;
     /* icons first (small, needed for the list), then backgrounds */
@@ -5630,9 +6722,28 @@ static int cache_thread(SceSize, void *) {
             if (pass == 0) {
                 icon_src_path(i, path, sizeof path);
                 icon_cache_name(i, name, sizeof name);
-                s_convert_round = !sys_ps3_name(i);
-                if (!convert_to_cache(path, name, 2)) s_apps[i].icon_failed = 1; /* 128 -> 64, round */
+                if (sys_ps3_name(i)) { /* the gxt as it is: GPU-ready, nothing to decode or make */
+                    char to[64];
+                    sceClibSnprintf(to, sizeof to, CACHE_DIR "%s", name);
+                    SceIoStat st;
+                    int n = 0;
+                    uint8_t *b = sceIoGetstat(to, &st) >= 0 ? NULL : read_whole(path, &n, 64 * 1024);
+                    if (b) write_file(to, (const char *)b, n), sce_paf_free(b);
+                    if (sceIoGetstat(to, &st) < 0) s_apps[i].icon_failed = 1;
+                    static int logged;
+                    if (!logged++) xs_log("icons: Sony apps use their PS3 gxt (%s -> %s%s)", path, to, s_apps[i].icon_failed ? ", copy failed" : "");
+                    s_cache_gen++, made++;
+                    continue;
+                }
+                int ps1 = ps1_extract(i);
+                if (ps1 && sceClibStrncmp(path, OVR_DIR, sizeof OVR_DIR - 1)) sceClibSnprintf(path, sizeof path, CACHE_DIR "%s_ps1i.png", s_apps[i].id); /* the case, both styles */
+                /* test8 log: booted in PS3 Style, icon_cache_name gave the card's name, so the
+                 * round icon was written as the card and no card was made (round games) */
+                round_cache_name(i, name, sizeof name);
+                s_convert_round = !sys_ps3_name(i) && !ps1; /* Vita Style = main, but a PS1 case is never cut */
+                if (!convert_to_cache(path, name, ps1 ? 1 : 2)) s_apps[i].icon_failed = 1; /* 128 -> 64, round */
                 s_convert_round = 0;
+                if (!card_convert(i, ps1)) s_apps[i].card_failed = 1; /* PS3 Style: no card at all (rare): main's icon */
             } else {
                 sceClibSnprintf(path, sizeof path, "ur0:appmeta/%s/pic0.png", s_apps[i].id);
                 bg_cache_name(i, name, sizeof name);
@@ -5642,8 +6753,12 @@ static int cache_thread(SceSize, void *) {
             made++;
             sceKernelDelayThread(2000); /* stay out of the UI's way */
         }
+    cache_done_save();
+    xs_log("stack: cache thread %d of 64 KB free after a full pass", sceKernelGetThreadStackFreeSize(0) >> 10);
     s_cache_done = 1;
     xs_log("cache thread: %d files checked (new icons: %d, circle-cropped)", made, s_icons_kept);
+    xs_log("cards: %d new from LiveArea Start images, %d new from the app's icon on a dark card, %d failed (80x45 PNG, decoded in paf's heap, never the texture pool)",
+           s_cards_gate, s_cards_icon, s_cards_failed);
     return sceKernelExitDeleteThread(0);
 }
 
@@ -5662,7 +6777,6 @@ static void start_cache_thread(void) {
  * bar has rested on it for 10 frames, the 64 px one put back on the old */
 static const char *const k_cat_hd[NCAT_FIXED] = {"cat_settings", "cat_photo", "cat_music", "cat_video",
                                                  "cat_game", "cat_network", "cat_utilities", "cat_emulators"};
-static intrusive_ptr<graph::Surface> *s_cat_lo; /* the rco's 64 px textures, NCAT_FIXED of them */
 static void cat_hd_update(void) {
     static int hd = -1, want = -1, rest, failed;
     if (s_icon_set || !s_theme_loaded || failed > 3) return;
@@ -5683,12 +6797,18 @@ static void cat_hd_update(void) {
     hd = want;
     if (hd < 0 || !s_cat[hd]) return;
     char path[80];
-    sceClibSnprintf(path, sizeof path, "ur0:data/psp2xmb/icons/%s.png", k_cat_hd[hd]);
     intrusive_ptr<graph::Surface> surf;
     graph::SurfacePool *pool = s_plugin ? s_plugin->surface_pool : NULL; /* never SceShell's shared pool */
     int32_t err = 0;
-    common::SharedPtr<LocalFile> file = LocalFile::Open(path, SCE_O_RDONLY, 0, &err);
-    if (pool && err >= 0 && file.get()) surf = graph::Surface::Load(pool, *reinterpret_cast<common::SharedPtr<File> *>(&file));
+    static int gxt_bad; /* paf refused a .gxt file once: PNGs from then on */
+    for (int g = gxt_bad ? 1 : 0; g < 2 && !surf.get(); g++) { /* user: the 128 px DXT5 .gxt (16 KB, the 96 px PNG is 36 KB), else the PNG */
+        sceClibSnprintf(path, sizeof path, "ur0:data/psp2xmb/icons/%s.%s", k_cat_hd[hd], g ? "png" : "gxt");
+        err = 0;
+        common::SharedPtr<LocalFile> file = LocalFile::Open(path, SCE_O_RDONLY, 0, &err);
+        if (pool && err >= 0 && file.get()) surf = graph::Surface::Load(pool, *reinterpret_cast<common::SharedPtr<File> *>(&file));
+        if (!g && !surf.get() && err >= 0) gxt_bad = 1, xs_log("icons: paf did not load %s, the PNGs instead", path);
+        s_cat_hd_gxt = !g && surf.get();
+    }
     if (!surf.get()) {
         failed++;
         if (err < 0) failed = 99; /* not on the card: no retries (reported once at boot by icons_boot_check) */
@@ -5697,7 +6817,7 @@ static void cat_hd_update(void) {
     }
     s_cat[hd]->SetTexture(surf);
     static int logged;
-    if (!logged++) xs_log("icons: selected category at 96 px (%s)", path);
+    if (!logged++) xs_log("icons: selected category at 96 px (%s, %d x %d)", path, surf->GetWidth(), surf->GetHeight());
 }
 
 static void load_theme_icons(void) {
@@ -5803,14 +6923,23 @@ static void open_page(void) {
     xs_log("icon cache: %d slots (%d KB)", ICON_CACHE, ICON_CACHE * 16);
     swatch_draw(); /* hidden now: found after opt_draw, they sat at the centre until the Colour panel */
     xs_log("colour swatches %s", s_swatch[0] && s_swatch_sel ? "found" : "missing (old rco?)");
-    xs_log("focus glow %s", s_glow ? "found" : "missing (old rco?)");
+    xs_log("focus glow %s (DXT5 gxt, 4 KB)", s_glow ? "found" : "missing (old rco?)");
     s_dim_plane = s_page->FindChild("xmb_dim");
     s_crumb = (ui::Text *)s_page->FindChild("xmb_crumb");
     s_crumb_icon = s_page->FindChild("xmb_crumb_icon");
     /* the folder rows share the crumb plane's RCO texture: no pool bytes */
     if (s_crumb_icon && !s_folder_tex) {
-        s_folder_tex = (intrusive_ptr<graph::Surface> *)sce_paf_malloc(sizeof *s_folder_tex);
-        if (s_folder_tex) sce_paf_memset(s_folder_tex, 0, sizeof *s_folder_tex), s_crumb_icon->GetTexture(*s_folder_tex);
+        s_folder_tex = (intrusive_ptr<graph::Surface> *)sce_paf_malloc(sizeof *s_folder_tex * 3);
+        if (s_folder_tex) {
+            sce_paf_memset(s_folder_tex, 0, sizeof *s_folder_tex * 3), s_crumb_icon->GetTexture(*s_folder_tex);
+            static const char *const fp[2] = {"xmb_folder_game", "xmb_folder_emu"}; /* hidden planes, only for their rco textures */
+            for (int i = 0; i < 2; i++) {
+                ui::Widget *w = s_page->FindChild(fp[i]);
+                if (w) w->GetTexture(s_folder_tex[i + 1]), w->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
+            }
+            xs_log("icons: folders from the rco (DXT5 gxt, upright art): folder %s, Game %s, Emulators %s", s_folder_tex[0].get() ? "ok" : "missing",
+                   s_folder_tex[1].get() ? "ok" : "missing (old rco?)", s_folder_tex[2].get() ? "ok" : "missing (old rco?)");
+        }
     }
     if (s_crumb_icon) s_crumb_icon->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
     if (s_crumb) s_crumb->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
