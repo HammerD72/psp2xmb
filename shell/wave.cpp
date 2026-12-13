@@ -288,6 +288,12 @@ static void preset_tint(int p, Tint *t) {
     if (p == P_BLACK) black_tint(t);
     else if (p >= P_CUSTOM0) custom_tint(t, p - P_CUSTOM0);
     else if (p >= P_MONTH0) month_tint(t, k_month[p - P_MONTH0], 0.0f);
+    if (p < P_CUSTOM0) { /* user: the built-in colourways keep a quarter of the edge
+                          * reflection (0.15, was 0.60): less of Sony's blue on the ribbon edges */
+        static int logged;
+        t->edgeshine = 0.25f;
+        if (!logged++) xs_log("wave: built-in colourways, edge reflection 0.15 (was 0.60)");
+    }
 }
 
 static inline Col T(const float *c, float k, float a) { return C(c[0] * k, c[1] * k, c[2] * k, a); }

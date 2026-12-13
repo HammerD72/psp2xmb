@@ -34,12 +34,12 @@ Use: find the symbol here, then read ~40 lines around file:line. Never read whol
 - **defines**: SFX_DIR "ur0:data/psp2xmb/sounds/":24, GRAIN 256:25, RESIDENT_MAX (16 * 1024):26, VOICES 2:106
 - **log tags**: sfx:142
 
-## shell/wave.cpp (456 lines)
+## shell/wave.cpp (462 lines)
 - **types**: Col:23, V4:24, WaveParam:26, Tint:197
-- **functions**: C:93, Q:94, preset_ps3_black:101, wave_custom_set:225, wave_custom_default:226, month_tint:229, black_tint:239, wave_set_clock:245, custom_tint:247, wave_set_ribbon_off:277, wave_custom_rgb:279, preset_tint:286, T:293, fill_tint:294, wave_preset_count:333, wave_preset_key:334, wave_preset_name:339, wave_preset_stock:344, wave_preset_auto:345, wave_preset_custom:346, wave_preset_rgb:347, resolve:364, shell_wave_colors:398, wave_apply:422
-- **globals**: k_wave_names:84, k_month:205, k_month_key:209, k_month_name:210, s_custom:220, k_custom_default:221, s_ribbon_off:276, s_resolved:362
+- **functions**: C:93, Q:94, preset_ps3_black:101, wave_custom_set:225, wave_custom_default:226, month_tint:229, black_tint:239, wave_set_clock:245, custom_tint:247, wave_set_ribbon_off:277, wave_custom_rgb:279, preset_tint:286, T:299, fill_tint:300, wave_preset_count:339, wave_preset_key:340, wave_preset_name:345, wave_preset_stock:350, wave_preset_auto:351, wave_preset_custom:352, wave_preset_rgb:353, resolve:370, shell_wave_colors:404, wave_apply:428
+- **globals**: k_wave_names:84, k_month:205, k_month_key:209, k_month_name:210, s_custom:220, k_custom_default:221, s_ribbon_off:276, s_resolved:368
 - **defines**: WAVE_MAGIC 0x61776976:81, NMONTH 12:204, NCUSTOM 3:214, P_CUSTOM0 (P_MONTH0 + NMONTH):215, NPRESETS (P_CUSTOM0 + NCUSTOM):216
-- **log tags**: wave:369
+- **log tags**: wave:295
 
 ## probe/kernel.c (41 lines)
 - **functions**: xmbpRead:15, module_start:31, module_stop:37
