@@ -2,11 +2,11 @@
 
 Use: find the symbol here, then read ~40 lines around file:line. Never read whole .cpp files.
 
-## shell/boot.c (123 lines)
-- **functions**: id_hash:37, page_close_patched:41, page_open_patched:52, av_register_patched:67, module_start:82, module_stop:116
-- **globals**: s_av_hook:34
-- **defines**: RCO_PATH "ur0:data/psp2xmb/psp2xmb.rco":16, GUARD_PATH "ux0:data/psp2xmb.boot":17, CRASH_PATH "ux0:data/psp2xmb.crash.txt":18, HASH_HOME_PAGE 0x5E9535B3u:19, HASH_STATUS_BAR 0xFFD7E3F0u:20
-- **log tags**: boot:70, crash:93, RCO:98
+## shell/boot.c (131 lines)
+- **functions**: id_hash:45, page_close_patched:49, page_open_patched:60, av_register_patched:75, module_start:90, module_stop:124
+- **globals**: s_av_hook:42
+- **defines**: PSP2XMB_VERSION_NUM (PSP2XMB_VERSION_MAJOR * 10000:21, RCO_PATH "ur0:data/psp2xmb/psp2xmb.rco":24, GUARD_PATH "ux0:data/psp2xmb.boot":25, CRASH_PATH "ux0:data/psp2xmb.crash.txt":26, HASH_HOME_PAGE 0x5E9535B3u:27, HASH_STATUS_BAR 0xFFD7E3F0u:28
+- **log tags**: boot:78, crash:101, RCO:106
 
 ## shell/libc_shim.c (12 lines)
 - **functions**: memcpy:6, memmove:7, memset:8, memcmp:9, strlen:10, strcmp:11, strncmp:12

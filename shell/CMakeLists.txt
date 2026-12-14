@@ -4,7 +4,9 @@ cmake_minimum_required(VERSION 3.16)
 if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
   set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE PATH "VitaSDK toolchain")
 endif()
-project(psp2xmb C CXX ASM)
+# The one place the version lives: the log banner and anything else that shows it
+# read PSP2XMB_VERSION; the numbers are there for comparing versions (updater).
+project(psp2xmb VERSION 0.2.4 LANGUAGES C CXX ASM)
 # taihen's TAI_CONTINUE needs K&R-style casts, which C23 rejects.
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_EXTENSIONS ON)
@@ -35,6 +37,11 @@ target_link_libraries(psp2xmb
   SceSysmodule_stub_weak     # app delete: loads the promoter (user-requested)
   ScePromoterUtil_stub_weak  # app delete: scePromoterUtilityDeletePkg, as VitaShell
   gcc)
+target_compile_definitions(psp2xmb PRIVATE
+  PSP2XMB_VERSION="${PROJECT_VERSION}"
+  PSP2XMB_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+  PSP2XMB_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+  PSP2XMB_VERSION_PATCH=${PROJECT_VERSION_PATCH})
 vita_create_self(psp2xmb.suprx psp2xmb UNSAFE CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/psp2xmb.yml)
 
 find_program(PSP2CXML psp2cxml-tool REQUIRED)
