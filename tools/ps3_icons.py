@@ -12,6 +12,7 @@ turns DXT5 .dds into swizzled .gxt: a quarter of a PNG's image memory
   shell/icons/cat_*.gxt                  128 px, the selected category (16 KB)
   shell/icons/cat_*.png                  96 px fallback if paf refuses a .gxt file
   shell/icons/cat_xmbsettings.png        64 px PNG, the XMB Settings row
+  shell/icons/focus_glow.png             64 px PNG focus glow (replaces the rco's after boot)
   shell/icons/sys_*.png                  64 px PNG Sony app icons (16 KB in the pool, copied to the
                                          cache as they are; user: DXT5 showed blocks, 64 and 128 px)
 """
@@ -79,6 +80,8 @@ def main():
         gxt(im, 64, os.path.join(tex, "cat_%s.gxt" % name))
         gxt(im, 128, os.path.join(hd, "cat_%s.gxt" % name))
         scaled(im, 96).save(os.path.join(hd, "cat_%s.png" % name))
+    # user: the focus glow as a 64 px PNG too (loaded after boot; the rco's DXT5 one showed bands)
+    Image.open(os.path.join(ROOT, "assets", "rco_src", "focus_glow.png")).convert("RGBA").save(os.path.join(hd, "focus_glow.png"), optimize=True)
     for name in GLOWS:  # white glows, kept as their own size (assets/rco_src/*.png)
         gxt(Image.open(os.path.join(ROOT, "assets", "rco_src", name + ".png")).convert("RGBA"), None, os.path.join(tex, name + ".gxt"))
     for name, n in FOLDERS.items():

@@ -440,6 +440,7 @@ static int s_icon_restart; /* back to PS3 from the theme folder: shown after a r
 static int s_icon_set; /* XMB Settings > Theme > Icons: 0 the built-in PS3 icons (rco), 1 the theme folder's files */
 static void load_theme_icons(void);
 static void cat_hd_update(void);
+static void glow_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
 #define CFG_ROWS 26 /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
 #define ROM_CONSOLES 30 /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
@@ -6128,6 +6129,7 @@ static void frame(void *arg) {
     update_clock();
     opt_glow_pulse();
     cat_hd_update();
+    glow_update();
     uint64_t lt0 = now_us();
     unsigned il0 = s_icon_loads;
     layout_bar();
@@ -6948,6 +6950,28 @@ static void start_cache_thread(void) {
  * bar has rested on it for 10 frames, the 64 px one put back on the old */
 static const char *const k_cat_hd[NCAT_FIXED] = {"cat_settings", "cat_photo", "cat_music", "cat_video",
                                                  "cat_game", "cat_network", "cat_utilities", "cat_emulators"};
+/* user: the rco's 64 px DXT5 focus glow, stretched ~2x, showed bands and blocks.
+ * A 64 px PNG from the icons folder replaces it once, well after boot (the rco
+ * stays as it is: a new glow inside the rco kept the Vita on the PS logo).
+ * Missing or not loaded: the rco's glow stays. 16 KB of pool */
+static void glow_update(void) {
+    static int frames;
+    if (!s_glow || !s_theme_loaded || frames < 0 || ++frames < 120) return; /* ~2 s after the theme */
+    frames = -1;
+    const char *path = "ur0:data/psp2xmb/icons/focus_glow.png";
+    SceIoStat st;
+    if (sceIoGetstat(path, &st) < 0) {
+        xs_log("glow: %s not there, the rco's DXT5 glow stays", path);
+        return;
+    }
+    intrusive_ptr<graph::Surface> surf = load_png_file(path);
+    if (!surf.get()) {
+        xs_log("glow: %s not loaded, the rco's DXT5 glow stays", path);
+        return;
+    }
+    s_glow->SetTexture(surf);
+    xs_log("glow: PNG focus glow on (%s, %d x %d)", path, (int)surf->GetWidth(), (int)surf->GetHeight());
+}
 static void cat_hd_update(void) {
     static int hd = -1, want = -1, rest, failed;
     if (s_icon_set || !s_theme_loaded || failed > 3) return;
@@ -7094,7 +7118,7 @@ static void open_page(void) {
     xs_log("icon cache: %d slots (%d KB)", ICON_CACHE, ICON_CACHE * 16);
     swatch_draw(); /* hidden now: found after opt_draw, they sat at the centre until the Colour panel */
     xs_log("colour swatches %s", s_swatch[0] && s_swatch_sel ? "found" : "missing (old rco?)");
-    xs_log("focus glow %s (DXT5 gxt, 4 KB)", s_glow ? "found" : "missing (old rco?)");
+    xs_log("focus glow %s (DXT5 gxt, 4 KB; the icons folder's PNG replaces it after boot)", s_glow ? "found" : "missing (old rco?)");
     s_dim_plane = s_page->FindChild("xmb_dim");
     s_crumb = (ui::Text *)s_page->FindChild("xmb_crumb");
     s_crumb_icon = s_page->FindChild("xmb_crumb_icon");
