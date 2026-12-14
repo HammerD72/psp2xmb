@@ -6373,6 +6373,7 @@ static intrusive_ptr<graph::Surface> load_cached(const char *cache_name) {
 #define CARD_PX_W 80
 #define CARD_PX_H 45
 static int s_cards_hi;
+static int s_cards_relang, s_cards_relang_n; /* the system language changed since the cards were made (cache/lang.txt) */
 static int s_cards_gate, s_cards_failed;
 static uint8_t *read_whole(const char *path, int *len, int max) { /* + a NUL after the data */
     SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
@@ -6385,12 +6386,112 @@ static uint8_t *read_whole(const char *path, int *len, int max) { /* + a NUL aft
     if (b) b[n] = 0, *len = n;
     return b;
 }
+/* The system language as LiveArea's template.xml writes it (registry
+ * /CONFIG/SYSTEM language = SceSystemParamLang 0-19; codes as Vita3K's LiveArea:
+ * Chinese is "ch" traditional, "zh" simplified). Read once. */
+static const char *la_lang(void) {
+    static const char *const k[20] = {"ja", "en", "fr", "es", "de", "it", "nl", "pt", "ru", "ko",
+                                      "ch", "zh", "fi", "sv", "da", "no", "pl", "pt-br", "en-gb", "tr"};
+    static int v = -2;
+    if (v == -2 && (sceRegMgrGetKeyInt("/CONFIG/SYSTEM", "language", &v) < 0 || v < 0 || v >= 20)) v = 1; /* unknown: English */
+    return k[v];
+}
+/* the text right after the tag at p (p at '<'), into out */
+static void xml_inner(const char *p, const char *end, char *out, int size) {
+    const char *b = p;
+    while (b < end && *b != '>') b++;
+    if (b < end) b++;
+    while (b < end && (*b == ' ' || *b == '\t' || *b == '\r' || *b == '\n')) b++;
+    const char *e = b;
+    while (e < end && *e != '<' && *e != ' ' && *e != '\t' && *e != '\r' && *e != '\n') e++;
+    int n = (int)(e - b);
+    sceClibSnprintf(out, size, "%.*s", n < size ? n : size - 1, b);
+}
+/* user (issue #9): a game with its Start image in several languages showed the
+ * first one (Russian) while the LiveArea showed English. Of the <gate>'s
+ * <startup-image> entries, in order: the one whose <lang> (or <cntry lang>) is
+ * the system language, then its base language (en-gb -> en, pt-br -> pt), one
+ * with no language, the default="on" one, the "en" one, the first. An entry
+ * whose <exclude-lang> is the system language is only taken if nothing else is.
+ * *multi: the template has more than one (its card is made again on a language change) */
+static int gate_pick(const char *x, char *out, int size, int *multi, const char *id) {
+    const char *g = sceClibStrstr(x, "<gate");
+    if (!g) return 0;
+    const char *ge = sceClibStrstr(g, "</gate>");
+    if (!ge) ge = g + sceClibStrnlen(g, 16 * 1024);
+    const char *cur = la_lang();
+    char base[8];
+    sceClibSnprintf(base, sizeof base, "%s", cur);
+    for (int i = 0; base[i]; i++)
+        if (base[i] == '-') base[i] = 0;
+    int best = -9, n = 0;
+    for (const char *s = sceClibStrstr(g, "<startup-image"); s && s < ge && n < 16; s = sceClibStrstr(s + 1, "<startup-image")) {
+        const char *open = s;
+        while (open < ge && *open != '>') open++;
+        if (open >= ge) break;
+        const char *se = sceClibStrstr(open, "</startup-image>");
+        if (!se || se > ge) se = ge;
+        char file[40] = "", lg[8];
+        int def = 0, tagged = 0, excl = 0, m = 0;
+        for (const char *a = s; a < open; a++)
+            if (!sceClibStrncmp(a, "default=\"on\"", 12)) def = 1;
+        for (const char *q = open + 1; q < se;) { /* the file name, the <lang>s, <cntry lang="..">, <exclude-lang> */
+            if (*q == '<') {
+                if (!sceClibStrncmp(q, "<lang>", 6)) {
+                    xml_inner(q, se, lg, sizeof lg), tagged = 1;
+                    int v = !sceClibStrcmp(lg, cur) ? 5 : !sceClibStrcmp(lg, base) ? 4 : !sceClibStrcmp(lg, "en") ? 1 : 0;
+                    if (v > m) m = v;
+                } else if (!sceClibStrncmp(q, "<exclude-lang>", 14)) {
+                    xml_inner(q, se, lg, sizeof lg);
+                    if (!sceClibStrcmp(lg, cur)) excl = 1;
+                } else if (!sceClibStrncmp(q, "<cntry", 6)) {
+                    const char *l = sceClibStrstr(q, "lang=\"");
+                    tagged = 1;
+                    if (l && l < se) {
+                        l += 6;
+                        int k = 0;
+                        while (k < 7 && l[k] && l[k] != '"') lg[k] = l[k], k++;
+                        lg[k] = 0;
+                        int v = !sceClibStrcmp(lg, cur) ? 5 : !sceClibStrcmp(lg, base) ? 4 : 0;
+                        if (v > m) m = v;
+                    }
+                }
+                const char *close = !sceClibStrncmp(q, "<lang>", 6) ? "</lang>" : !sceClibStrncmp(q, "<exclude-lang>", 14) ? "</exclude-lang>" : !sceClibStrncmp(q, "<cntry", 6) ? "</cntry>" : NULL;
+                const char *c = close ? sceClibStrstr(q, close) : NULL;
+                if (c && c < se) q = c; /* past the element's text: it isn't the file name */
+                while (q < se && *q != '>') q++;
+                q++;
+                continue;
+            }
+            if (!file[0] && *q != ' ' && *q != '\t' && *q != '\r' && *q != '\n') { /* text outside the tags: the file */
+                int k = 0;
+                while (q < se && *q != '<' && *q != ' ' && *q != '\t' && *q != '\r' && *q != '\n' && k < (int)sizeof file - 1) file[k++] = *q++;
+                file[k] = 0;
+                continue;
+            }
+            q++;
+        }
+        if (!file[0]) continue;
+        int score = m >= 4 ? m : !tagged ? 3 : def ? 2 : m == 1 ? 1 : 0;
+        if (excl) score = -1;
+        if (score > best) best = score, sceClibSnprintf(out, size, "%s", file); /* ties: the earlier entry */
+        n++;
+    }
+    if (multi) *multi = n > 1;
+    if (best == -9) return 0;
+    if (n > 1) { /* debug log only (no "cards:" prefix) */
+        static const char *const k_why[] = {"excluded but the only one", "the first", "the \"en\" one", "default=\"on\"", "no language", "base language", "system language"};
+        xs_log("livearea logo: %s, %d Start images, system \"%s\": %s (%s)", id, n, cur, out, k_why[best + 1]);
+    }
+    return 1;
+}
 /* the file named by <gate><startup-image> in the app's template.xml (plain in
  * ur0:appmeta for every installed app; retail ux0 copies are encrypted) */
-static int gate_path(int app, char *out, int size) {
+static int gate_path(int app, char *out, int size, int *multi = NULL) {
     static const char *const dirs[3] = {"ur0:appmeta/%s/livearea/contents/", "ux0:app/%s/sce_sys/livearea/contents/", "vs0:app/%s/sce_sys/livearea/contents/"};
-    char dir[64], p[96];
+    char dir[64], p[96], file[40];
     SceIoStat st;
+    if (multi) *multi = 0;
     for (int d = 0; d < 3; d++) {
         if ((d == 1 && s_apps[app].system) || (d == 2 && !s_apps[app].system)) continue;
         sceClibSnprintf(dir, sizeof dir, dirs[d], s_apps[app].id);
@@ -6398,20 +6499,10 @@ static int gate_path(int app, char *out, int size) {
         int n = 0;
         char *x = (char *)read_whole(p, &n, 64 * 1024);
         if (x) {
-            const char *g = sceClibStrstr(x, "<gate");
-            const char *s = g ? sceClibStrstr(g, "<startup-image") : NULL;
-            while (s && *s && *s != '>') s++;
             int found = 0;
-            if (s && *s == '>') {
-                s++;
-                while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
-                const char *e = s;
-                while (*e && *e != '<' && *e != ' ' && *e != '\r' && *e != '\n') e++;
-                int len = (int)(e - s);
-                if (len > 0 && len < 40) {
-                    sceClibSnprintf(out, size, "%s%.*s", dir, len, s);
-                    found = sceIoGetstat(out, &st) >= 0;
-                }
+            if (gate_pick(x, file, sizeof file, multi, s_apps[app].id)) {
+                sceClibSnprintf(out, size, "%s%s", dir, file);
+                found = sceIoGetstat(out, &st) >= 0;
             }
             sce_paf_free(x);
             if (found) return 1;
@@ -6630,7 +6721,13 @@ static int card_convert(int app, int ps1) {
     char hc[96]; /* user (cards blurry at 2x): the selected row's sharp 160x90 copy */
     sceClibSnprintf(hc, sizeof hc, CACHE_DIR "%s_xmb160.png", s_apps[app].id);
     SceIoStat st;
-    if (sceIoGetstat(cache, &st) >= 0 && (ps1 || sceIoGetstat(hc, &st) >= 0)) return 1; /* PS1: the case icon, no card, no sharp copy */
+    if (sceIoGetstat(cache, &st) >= 0 && (ps1 || sceIoGetstat(hc, &st) >= 0)) { /* PS1: the case icon, no card, no sharp copy */
+        char gp[96];
+        int multi = 0;
+        if (!s_cards_relang || ps1 || !gate_path(app, gp, sizeof gp, &multi) || !multi) return 1;
+        sceIoRemove(cache), sceIoRemove(hc); /* issue #9: Start images in several languages, made for another one */
+        if (s_cards_relang_n++ < 12) xs_log("cards: %s has its Start image in several languages, made again for \"%s\"", s_apps[app].id, la_lang());
+    }
     char no[64]; /* test9: OPBA00001 retried on every pass (failed 1 -> 5): an empty marker, tried once */
     sceClibSnprintf(no, sizeof no, CACHE_DIR "%s_nocard", s_apps[app].id);
     if (sceIoGetstat(no, &st) >= 0) return 0;
@@ -6753,7 +6850,7 @@ static void cache_wipe_if_old(void) {
  * layout, then "<TITLEID> <icon failed><card failed>" for each app that failed.
  * Same key at boot: the flags come back from it and the pass is skipped. */
 #define CACHE_DONE CACHE_DIR "done.txt"
-static void cache_done_key(char *k, int n) { sceClibSnprintf(k, n, "%08X %shsp\n", (unsigned)s_apps_key, CACHE_VERSION); } /* h: one pass for the sharp card copies; s: the 128 px Sony icons; p: their PNG copies (test30: pass skipped, no copies, nothing loaded) */
+static void cache_done_key(char *k, int n) { sceClibSnprintf(k, n, "%08X %shsp %s\n", (unsigned)s_apps_key, CACHE_VERSION, la_lang()); } /* h: one pass for the sharp card copies; s: the 128 px Sony icons; p: their PNG copies (test30: pass skipped, no copies, nothing loaded) */
 static int cache_done_load(void) {
     if (!s_apps_key) return 0;
     char k[32];
@@ -6876,6 +6973,13 @@ static int cache_thread(SceSize, void *) {
         return sceKernelExitDeleteThread(0);
     }
     s_cache_skipped = 0;
+    { /* issue #9: cards from Start images in several languages are made again when the language differs */
+        int n = 0;
+        char *l = (char *)read_whole(CACHE_DIR "lang.txt", &n, 16);
+        s_cards_relang = !l || sceClibStrcmp(l, la_lang());
+        if (l) sce_paf_free(l);
+        if (s_cards_relang) xs_log("cards: system language \"%s\", cards made from Start images in several languages are checked", la_lang());
+    }
     char path[64], name[32];
     int made = 0;
     /* icons first (small, needed for the list), then backgrounds */
@@ -6927,6 +7031,7 @@ static int cache_thread(SceSize, void *) {
             sceKernelDelayThread(2000); /* stay out of the UI's way */
         }
     cache_done_save();
+    if (s_cards_relang) write_file(CACHE_DIR "lang.txt", la_lang(), sceClibStrnlen(la_lang(), 8)), s_cards_relang = 0;
     xs_log("stack: cache thread %d of 64 KB free after a full pass", sceKernelGetThreadStackFreeSize(0) >> 10);
     s_cache_done = 1;
     xs_log("cache thread: %d files checked (new icons: %d, circle-cropped)", made, s_icons_kept);
