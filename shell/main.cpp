@@ -6753,7 +6753,7 @@ static void cache_wipe_if_old(void) {
  * layout, then "<TITLEID> <icon failed><card failed>" for each app that failed.
  * Same key at boot: the flags come back from it and the pass is skipped. */
 #define CACHE_DONE CACHE_DIR "done.txt"
-static void cache_done_key(char *k, int n) { sceClibSnprintf(k, n, "%08X %shs\n", (unsigned)s_apps_key, CACHE_VERSION); } /* h: one pass for the sharp card copies; s: the 128 px Sony icons */
+static void cache_done_key(char *k, int n) { sceClibSnprintf(k, n, "%08X %shsp\n", (unsigned)s_apps_key, CACHE_VERSION); } /* h: one pass for the sharp card copies; s: the 128 px Sony icons; p: their PNG copies (test30: pass skipped, no copies, nothing loaded) */
 static int cache_done_load(void) {
     if (!s_apps_key) return 0;
     char k[32];
