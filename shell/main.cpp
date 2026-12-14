@@ -6715,7 +6715,7 @@ static void icon_cache_name(int app, char *out, int size) {
     icon_cache_name_png(app, out, size);
 }
 static void icon_cache_name_png(int app, char *out, int size) {
-    if (sys_ps3_name(app)) sceClibSnprintf(out, size, "%s_ps3.gxt", s_apps[app].id); /* user: Sony's apps = their PS3 icon, as Sony does: a 64 px DXT5 gxt (4 KB), both styles, no circle, no card */
+    if (sys_ps3_name(app)) sceClibSnprintf(out, size, "%s_ps3.gxt", s_apps[app].id); /* user: Sony's apps = their PS3 icon, as Sony does: a 128 px DXT5 gxt (16 KB), both styles, no circle, no card */
     else if (s_icon_card && !s_apps[app].card_failed) sceClibSnprintf(out, size, "%s_xmb80i.png", s_apps[app].id); /* PS3 Style card (same name card_convert writes) */
     else sceClibSnprintf(out, size, "%s_round64e.png" /* the bubble circle; PS1 bubbles: their case icon uncut (e: made again once for that) */, s_apps[app].id);
 }
@@ -6753,7 +6753,7 @@ static void cache_wipe_if_old(void) {
  * layout, then "<TITLEID> <icon failed><card failed>" for each app that failed.
  * Same key at boot: the flags come back from it and the pass is skipped. */
 #define CACHE_DONE CACHE_DIR "done.txt"
-static void cache_done_key(char *k, int n) { sceClibSnprintf(k, n, "%08X %sh\n", (unsigned)s_apps_key, CACHE_VERSION); } /* h: one pass for the sharp card copies */
+static void cache_done_key(char *k, int n) { sceClibSnprintf(k, n, "%08X %shs\n", (unsigned)s_apps_key, CACHE_VERSION); } /* h: one pass for the sharp card copies; s: the 128 px Sony icons */
 static int cache_done_load(void) {
     if (!s_apps_key) return 0;
     char k[32];
@@ -6891,13 +6891,16 @@ static int cache_thread(SceSize, void *) {
                 if (sys_ps3_name(i)) { /* the gxt as it is: GPU-ready, nothing to decode or make */
                     char to[64];
                     sceClibSnprintf(to, sizeof to, CACHE_DIR "%s", name);
-                    SceIoStat st;
+                    SceIoStat st, ss;
                     int n = 0;
-                    uint8_t *b = sceIoGetstat(to, &st) >= 0 ? NULL : read_whole(path, &n, 64 * 1024);
-                    if (b) write_file(to, (const char *)b, n), sce_paf_free(b);
+                    /* copied again when its size differs from the icons folder's
+                     * (user: the 128 px set replaced the 64 px one, 4 KB -> 16 KB) */
+                    int stale = sceIoGetstat(to, &st) < 0 || (sceIoGetstat(path, &ss) >= 0 && ss.st_size != st.st_size);
+                    uint8_t *b = stale ? read_whole(path, &n, 64 * 1024) : NULL;
+                    if (b) sceIoRemove(to), write_file(to, (const char *)b, n), sce_paf_free(b);
                     if (sceIoGetstat(to, &st) < 0) s_apps[i].icon_failed = 1;
                     static int logged;
-                    if (!logged++) xs_log("icons: Sony apps use their PS3 gxt (%s -> %s%s)", path, to, s_apps[i].icon_failed ? ", copy failed" : "");
+                    if (!logged++) xs_log("icons: Sony apps use their PS3 gxt (%s -> %s, %u bytes%s%s)", path, to, (unsigned)st.st_size, b ? ", copied" : "", s_apps[i].icon_failed ? ", copy failed" : "");
                     s_cache_gen++, made++;
                     continue;
                 }

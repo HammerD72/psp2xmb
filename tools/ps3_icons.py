@@ -12,7 +12,8 @@ turns DXT5 .dds into swizzled .gxt: a quarter of a PNG's image memory
   shell/icons/cat_*.gxt                  128 px, the selected category (16 KB)
   shell/icons/cat_*.png                  96 px fallback if paf refuses a .gxt file
   shell/icons/cat_xmbsettings.gxt        64 px, the XMB Settings row (4 KB)
-  shell/icons/sys_*.gxt                  64 px Sony app icons (4 KB, copied to the cache as they are)
+  shell/icons/sys_*.gxt                  128 px Sony app icons (16 KB, copied to the cache as they are;
+                                         user: 64 px drawn ~90 px showed DXT5 blocks)
 """
 import os
 import subprocess
@@ -84,7 +85,7 @@ def main():
         gxt(icon(n), 128, os.path.join(tex, "%s.gxt" % name))
     gxt(icon(XMBSET), 64, os.path.join(hd, "cat_xmbsettings.gxt"))
     for name, n in SYS.items():
-        gxt(icon(n), 64, os.path.join(hd, "sys_%s.gxt" % name))
+        gxt(icon(n), 128, os.path.join(hd, "sys_%s.gxt" % name))
     print("ok:", SRC)
 
 
