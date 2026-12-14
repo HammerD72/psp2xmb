@@ -11,9 +11,9 @@ turns DXT5 .dds into swizzled .gxt: a quarter of a PNG's image memory
   shell/rco/texture/*_glow.gxt           the focus and row glows (from assets/rco_src)
   shell/icons/cat_*.gxt                  128 px, the selected category (16 KB)
   shell/icons/cat_*.png                  96 px fallback if paf refuses a .gxt file
-  shell/icons/cat_xmbsettings.gxt        64 px, the XMB Settings row (4 KB)
-  shell/icons/sys_*.gxt                  128 px Sony app icons (16 KB, copied to the cache as they are;
-                                         user: 64 px drawn ~90 px showed DXT5 blocks)
+  shell/icons/cat_xmbsettings.png        64 px PNG, the XMB Settings row
+  shell/icons/sys_*.png                  64 px PNG Sony app icons (16 KB in the pool, copied to the
+                                         cache as they are; user: DXT5 showed blocks, 64 and 128 px)
 """
 import os
 import subprocess
@@ -83,9 +83,9 @@ def main():
         gxt(Image.open(os.path.join(ROOT, "assets", "rco_src", name + ".png")).convert("RGBA"), None, os.path.join(tex, name + ".gxt"))
     for name, n in FOLDERS.items():
         gxt(icon(n), 128, os.path.join(tex, "%s.gxt" % name))
-    gxt(icon(XMBSET), 64, os.path.join(hd, "cat_xmbsettings.gxt"))
+    scaled(icon(XMBSET), 64).save(os.path.join(hd, "cat_xmbsettings.png"), optimize=True)
     for name, n in SYS.items():
-        gxt(icon(n), 128, os.path.join(hd, "sys_%s.gxt" % name))
+        scaled(icon(n), 64).save(os.path.join(hd, "sys_%s.png" % name), optimize=True)
     print("ok:", SRC)
 
 

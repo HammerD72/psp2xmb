@@ -1456,7 +1456,7 @@ static const char *sys_ps3_name(int app) {
     if (s_apps[app].system == 2) {
         if (s_xmbset_icon < 0) {
             SceIoStat st;
-            s_xmbset_icon = sceIoGetstat("ur0:data/psp2xmb/icons/cat_xmbsettings.gxt", &st) >= 0;
+            s_xmbset_icon = sceIoGetstat("ur0:data/psp2xmb/icons/cat_xmbsettings.png", &st) >= 0;
         }
         return s_xmbset_icon ? "xmbsettings" : NULL;
     }
@@ -1467,7 +1467,7 @@ static const char *sys_ps3_name(int app) {
             unsigned b = 1u << i;
             if (!(known & b)) {
                 char p[64];
-                sceClibSnprintf(p, sizeof p, "ur0:data/psp2xmb/icons/sys_%s.gxt", k_sys_ps3[i][1]);
+                sceClibSnprintf(p, sizeof p, "ur0:data/psp2xmb/icons/sys_%s.png", k_sys_ps3[i][1]);
                 SceIoStat st;
                 known |= b;
                 if (sceIoGetstat(p, &st) >= 0) have |= b;
@@ -1489,7 +1489,7 @@ static void icons_boot_check(void) {
     int n = 0, k = 0;
     miss[0] = 0;
     for (unsigned i = 0; i < sizeof f / sizeof f[0]; i++) {
-        sceClibSnprintf(p, sizeof p, "ur0:data/psp2xmb/icons/%s.gxt", f[i]);
+        sceClibSnprintf(p, sizeof p, "ur0:data/psp2xmb/icons/%s.%s", f[i], i < 17 ? "png" : "gxt"); /* Sony's apps and XMB Settings: PNG (user) */
         SceIoStat st;
         if (sceIoGetstat(p, &st) >= 0) continue;
         k++;
@@ -1517,8 +1517,8 @@ static void icon_src_path(int app, char *out, int size) {
     if (!ps3 && icon_override(app, out, size)) return; /* the user's own icon */
     if (ps3) {
         /* user: the XMB Settings row has its own icon (n48), the category the wrench */
-        if (s_apps[app].system == 2) sceClibSnprintf(out, size, "ur0:data/psp2xmb/icons/cat_xmbsettings.gxt");
-        else sceClibSnprintf(out, size, "ur0:data/psp2xmb/icons/sys_%s.gxt", ps3);
+        if (s_apps[app].system == 2) sceClibSnprintf(out, size, "ur0:data/psp2xmb/icons/cat_xmbsettings.png");
+        else sceClibSnprintf(out, size, "ur0:data/psp2xmb/icons/sys_%s.png", ps3);
         return;
     }
     sceClibSnprintf(out, size, "ur0:appmeta/%s/icon0.png", s_apps[app].id);
@@ -5689,13 +5689,11 @@ static void log_pool_owners(int used_kb) {
             if (c.get() && ns < 48) seen[ns++] = c.get();
         }
     int rco = ns;
-    /* DXT5 gxt (1 byte a pixel): Sony apps' list icons, wherever they show (a row, the
-     * crumb: test8's -11 KB), and the selected category's gxt */
+    /* DXT5 gxt (1 byte a pixel): the selected category's gxt (Sony apps' icons are
+     * 64 px PNGs now, 4 bytes a pixel like every list icon) */
     auto dxt = [&](graph::Surface *t, int who) {
-        if (who == 1) return s_cat_hd_gxt;
-        for (int i = 0; i < ICON_CACHE && s_icon_surf; i++)
-            if (s_icon_surf[i].get() == t) return s_icon_app[i] >= 0 && s_icon_app[i] < s_app_count && sys_ps3_name(s_icon_app[i]) ? 1 : 0;
-        return 0;
+        (void)t;
+        return who == 1 ? s_cat_hd_gxt : 0;
     };
     auto add = [&](graph::Surface *t, int who) {
         if (!t) return;
@@ -6715,7 +6713,7 @@ static void icon_cache_name(int app, char *out, int size) {
     icon_cache_name_png(app, out, size);
 }
 static void icon_cache_name_png(int app, char *out, int size) {
-    if (sys_ps3_name(app)) sceClibSnprintf(out, size, "%s_ps3.gxt", s_apps[app].id); /* user: Sony's apps = their PS3 icon, as Sony does: a 128 px DXT5 gxt (16 KB), both styles, no circle, no card */
+    if (sys_ps3_name(app)) sceClibSnprintf(out, size, "%s_ps3.png", s_apps[app].id); /* user: Sony's apps = their PS3 icon, both styles, no circle, no card: a 64 px PNG (16 KB in the pool, the slot's size; DXT5 gxt showed blocks) */
     else if (s_icon_card && !s_apps[app].card_failed) sceClibSnprintf(out, size, "%s_xmb80i.png", s_apps[app].id); /* PS3 Style card (same name card_convert writes) */
     else sceClibSnprintf(out, size, "%s_round64e.png" /* the bubble circle; PS1 bubbles: their case icon uncut (e: made again once for that) */, s_apps[app].id);
 }
@@ -6888,7 +6886,7 @@ static int cache_thread(SceSize, void *) {
             if (pass == 0) {
                 icon_src_path(i, path, sizeof path);
                 icon_cache_name(i, name, sizeof name);
-                if (sys_ps3_name(i)) { /* the gxt as it is: GPU-ready, nothing to decode or make */
+                if (sys_ps3_name(i)) { /* the icons folder's PNG as it is: nothing to make */
                     char to[64];
                     sceClibSnprintf(to, sizeof to, CACHE_DIR "%s", name);
                     SceIoStat st, ss;
@@ -6897,10 +6895,14 @@ static int cache_thread(SceSize, void *) {
                      * (user: the 128 px set replaced the 64 px one, 4 KB -> 16 KB) */
                     int stale = sceIoGetstat(to, &st) < 0 || (sceIoGetstat(path, &ss) >= 0 && ss.st_size != st.st_size);
                     uint8_t *b = stale ? read_whole(path, &n, 64 * 1024) : NULL;
-                    if (b) sceIoRemove(to), write_file(to, (const char *)b, n), sce_paf_free(b);
+                    if (b) {
+                        char old[64]; /* the DXT5 copy from 0.2.2 and before */
+                        sceClibSnprintf(old, sizeof old, CACHE_DIR "%s_ps3.gxt", s_apps[i].id);
+                        sceIoRemove(old), sceIoRemove(to), write_file(to, (const char *)b, n), sce_paf_free(b);
+                    }
                     if (sceIoGetstat(to, &st) < 0) s_apps[i].icon_failed = 1;
                     static int logged;
-                    if (!logged++) xs_log("icons: Sony apps use their PS3 gxt (%s -> %s, %u bytes%s%s)", path, to, (unsigned)st.st_size, b ? ", copied" : "", s_apps[i].icon_failed ? ", copy failed" : "");
+                    if (!logged++) xs_log("icons: Sony apps use their PS3 PNG (%s -> %s, %u bytes%s%s)", path, to, (unsigned)st.st_size, b ? ", copied" : "", s_apps[i].icon_failed ? ", copy failed" : "");
                     s_cache_gen++, made++;
                     continue;
                 }
