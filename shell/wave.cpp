@@ -199,6 +199,7 @@ struct Tint {
     float zen[3], hor[3]; /* sky and fog */
     float body[3], edge[3], light[3]; /* ribbon */
     float shine, glow, height, speed; /* Custom 1-3 only; others 1, 0, 1, 1 */
+    float edgeshine; /* user: the ribbon edges' reflection (fresnel), x 0.60; 1 = as before */
 };
 #define NMONTH 12
 static const float k_month[NMONTH][3] = { /* lines.qrc rgb-MM.dds, mid row */
@@ -244,7 +245,7 @@ static void black_tint(Tint *t) {
 extern "C" void wave_set_clock(int month, int day, int hour, int minute) { (void)month, (void)day, (void)hour, (void)minute; }
 /* a custom slot: the user's sky (zenith), horizon (fog) and ribbon */
 static void custom_tint(Tint *t, int slot) {
-    const uint8_t *v = s_custom ? s_custom + slot * 14 : k_custom_default[slot];
+    const uint8_t *v = s_custom ? s_custom + slot * 15 : k_custom_default[slot];
     /* Saturation (byte 13, 128 = as picked): each colour away from / towards
      * its own grey, 0 = black and white, 255 = about twice as vivid */
     float sat = s_custom ? v[13] / 128.0f : 1.0f, cs[9];
@@ -266,6 +267,7 @@ static void custom_tint(Tint *t, int slot) {
     }
     if (s_custom) { /* bytes 9-12: shine, glow, height, speed; 128 = the PS3 Black shape */
         t->shine = v[9] / 128.0f, t->glow = v[10] / 255.0f, t->height = v[11] / 128.0f, t->speed = v[12] / 128.0f;
+        t->edgeshine = v[14] / 128.0f; /* byte 14: Edge Shine, 0 = no edge reflection (no blue from Sony's environment) */
     }
 }
 /* XMB Settings > Wave: Off (user): the sky and fog stay, the ribbon is fully
@@ -282,10 +284,16 @@ extern "C" void wave_custom_rgb(int slot, int part, float *rgb) {
     for (int i = 0; i < 3; i++) rgb[i] = part == 2 ? c[i] / 0.85f : c[i];
 }
 static void preset_tint(int p, Tint *t) {
-    t->shine = 1.0f, t->glow = 0.0f, t->height = 1.0f, t->speed = 1.0f;
+    t->shine = 1.0f, t->glow = 0.0f, t->height = 1.0f, t->speed = 1.0f, t->edgeshine = 1.0f;
     if (p == P_BLACK) black_tint(t);
     else if (p >= P_CUSTOM0) custom_tint(t, p - P_CUSTOM0);
     else if (p >= P_MONTH0) month_tint(t, k_month[p - P_MONTH0], 0.0f);
+    if (p < P_CUSTOM0) { /* user: the built-in colourways keep a quarter of the edge
+                          * reflection (0.15, was 0.60): less of Sony's blue on the ribbon edges */
+        static int logged;
+        t->edgeshine = 0.25f;
+        if (!logged++) xs_log("wave: built-in colourways, edge reflection 0.15 (was 0.60)");
+    }
 }
 
 static inline Col T(const float *c, float k, float a) { return C(c[0] * k, c[1] * k, c[2] * k, a); }
@@ -314,6 +322,9 @@ static void fill_tint(WaveParam *w, const Tint *t, int p_black) {
     /* Custom 1-3 extras (user): shine = specular, glow = the sky's sun towards
      * white, height = the ribbon's distortion, speed = the FFT time step */
     w->Material.specular_coeff *= t->shine;
+    /* the edge reflection mirrors Sony's own (blue) environment, which no colour
+     * field reaches: its strength is all we can set (user: blue on the ribbon edges) */
+    w->Material.fresnel_coeff = 0.60f * t->edgeshine;
     if (t->glow > 0.0f)
         for (int i = 0; i < 3; i++) (&w->Sky.sun_color.r)[i] = t->zen[i] + (1.0f - t->zen[i]) * t->glow;
     w->Inst.distortion_scale *= t->height;

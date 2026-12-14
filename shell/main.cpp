@@ -440,6 +440,7 @@ static int s_icon_restart; /* back to PS3 from the theme folder: shown after a r
 static int s_icon_set; /* XMB Settings > Theme > Icons: 0 the built-in PS3 icons (rco), 1 the theme folder's files */
 static void load_theme_icons(void);
 static void cat_hd_update(void);
+static void glow_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
 #define CFG_ROWS 26 /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
 #define ROM_CONSOLES 30 /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
@@ -1456,7 +1457,7 @@ static const char *sys_ps3_name(int app) {
     if (s_apps[app].system == 2) {
         if (s_xmbset_icon < 0) {
             SceIoStat st;
-            s_xmbset_icon = sceIoGetstat("ur0:data/psp2xmb/icons/cat_xmbsettings.gxt", &st) >= 0;
+            s_xmbset_icon = sceIoGetstat("ur0:data/psp2xmb/icons/cat_xmbsettings.png", &st) >= 0;
         }
         return s_xmbset_icon ? "xmbsettings" : NULL;
     }
@@ -1467,7 +1468,7 @@ static const char *sys_ps3_name(int app) {
             unsigned b = 1u << i;
             if (!(known & b)) {
                 char p[64];
-                sceClibSnprintf(p, sizeof p, "ur0:data/psp2xmb/icons/sys_%s.gxt", k_sys_ps3[i][1]);
+                sceClibSnprintf(p, sizeof p, "ur0:data/psp2xmb/icons/sys_%s.png", k_sys_ps3[i][1]);
                 SceIoStat st;
                 known |= b;
                 if (sceIoGetstat(p, &st) >= 0) have |= b;
@@ -1489,7 +1490,7 @@ static void icons_boot_check(void) {
     int n = 0, k = 0;
     miss[0] = 0;
     for (unsigned i = 0; i < sizeof f / sizeof f[0]; i++) {
-        sceClibSnprintf(p, sizeof p, "ur0:data/psp2xmb/icons/%s.gxt", f[i]);
+        sceClibSnprintf(p, sizeof p, "ur0:data/psp2xmb/icons/%s.%s", f[i], i < 17 ? "png" : "gxt"); /* Sony's apps and XMB Settings: PNG (user) */
         SceIoStat st;
         if (sceIoGetstat(p, &st) >= 0) continue;
         k++;
@@ -1517,8 +1518,8 @@ static void icon_src_path(int app, char *out, int size) {
     if (!ps3 && icon_override(app, out, size)) return; /* the user's own icon */
     if (ps3) {
         /* user: the XMB Settings row has its own icon (n48), the category the wrench */
-        if (s_apps[app].system == 2) sceClibSnprintf(out, size, "ur0:data/psp2xmb/icons/cat_xmbsettings.gxt");
-        else sceClibSnprintf(out, size, "ur0:data/psp2xmb/icons/sys_%s.gxt", ps3);
+        if (s_apps[app].system == 2) sceClibSnprintf(out, size, "ur0:data/psp2xmb/icons/cat_xmbsettings.png");
+        else sceClibSnprintf(out, size, "ur0:data/psp2xmb/icons/sys_%s.png", ps3);
         return;
     }
     sceClibSnprintf(out, size, "ur0:appmeta/%s/icon0.png", s_apps[app].id);
@@ -3076,10 +3077,10 @@ extern "C" void wave_custom_set(const uint8_t *rgb27);
 extern "C" const uint8_t *wave_custom_default(int slot);
 extern "C" int wave_preset_custom(int i); /* its slot 0-2, or -1 */
 /* Custom 1-3 colours: 3 x (sky, horizon, ribbon) RGB, paf heap, made when
- * first edited or loaded; settings.txt "wavec <slot> <26 hex>" (18: old,
+ * first edited or loaded; settings.txt "wavec <slot> <30 hex>" (18, 26, 28: old,
  * colours only). A slot: sky, horizon, ribbon RGB, then shine, glow,
  * height, speed (128 = the PS3 Black shape; glow 0 = none) */
-#define WC 14 /* + saturation (byte 13) */
+#define WC 15 /* + saturation (byte 13), edge shine (byte 14) */
 static uint8_t *s_wavec;
 static int s_wpart; /* OPT_WAVE_RGB: 0 sky, 1 horizon, 2 ribbon */
 static int s_wave_applied = -1; /* slots our preset is on, < 0: none */
@@ -3090,7 +3091,7 @@ static uint8_t *wavec(void) {
         for (int k = 0; k < 3; k++) {
             sceClibMemcpy(s_wavec + k * WC, wave_custom_default(k), 9);
             s_wavec[k * WC + 9] = 128, s_wavec[k * WC + 10] = 0, s_wavec[k * WC + 11] = 128, s_wavec[k * WC + 12] = 128;
-            s_wavec[k * WC + 13] = 128;
+            s_wavec[k * WC + 13] = 128, s_wavec[k * WC + 14] = 128;
         }
         wave_custom_set(s_wavec);
     }
@@ -3292,7 +3293,7 @@ static int opt_count(void) {
     case OPT_SELECT: return s_sel_opts ? s_sel_n + 2 : 0;
     case OPT_RESET: return 2;
     case OPT_SHOWHIDE: return showhide_count();
-    case OPT_WAVE_EDIT: return 15;
+    case OPT_WAVE_EDIT: return 17;
     case OPT_WAVE_RGB: return 3;
     case OPT_CFG: return cfg_rows();
     case OPT_HIDDEN: return hidden_count();
@@ -3545,10 +3546,10 @@ static void opt_line(int r, wchar_t *line) {
         break;
     }
     case OPT_WAVE_EDIT: { /* PS3: plain names; a colour swatch or a slider bar beside them (slider_draw) */
-        static const wchar_t *const n[15] = {L"Sky Red", L"Sky Green", L"Sky Blue", L"Horizon Red", L"Horizon Green", L"Horizon Blue",
+        static const wchar_t *const n[17] = {L"Sky Red", L"Sky Green", L"Sky Blue", L"Horizon Red", L"Horizon Green", L"Horizon Blue",
                                              L"Ribbon Red", L"Ribbon Green", L"Ribbon Blue", L"Saturation", L"Shine", L"Glow",
-                                             L"Wave Height", L"Wave Speed", L"Reset to Default"};
-        w_copy(line, 64, n[r < 15 ? r : 0]);
+                                             L"Wave Height", L"Wave Speed", L"Edge Shine", L"Reset to Default", L"Randomize All"};
+        w_copy(line, 64, n[r < 17 ? r : 0]);
         break;
     }
     case OPT_WAVE_RGB: {
@@ -3731,6 +3732,7 @@ static uint8_t *wedit_val(int r) { /* the value a row edits, or NULL (a colour r
     if (r >= 0 && r < 9) return &s_wavec[s_wedit * WC + r]; /* sky, horizon, ribbon RGB: first (user) */
     if (r == 9) return &s_wavec[s_wedit * WC + 13];                /* Saturation */
     if (r >= 10 && r < 14) return &s_wavec[s_wedit * WC + 9 + (r - 10)]; /* Shine, Glow, Height, Speed */
+    if (r == 14) return &s_wavec[s_wedit * WC + 14];               /* Edge Shine */
     return NULL;
 }
 static void slider_draw(void) {
@@ -3927,7 +3929,7 @@ static void reset_all_settings(void) {
         for (int k = 0; k < 3; k++) {
             uint8_t *v = &s_wavec[k * WC];
             sceClibMemcpy(v, wave_custom_default(k), 9);
-            v[9] = 128, v[10] = 0, v[11] = 128, v[12] = 128, v[13] = 128;
+            v[9] = 128, v[10] = 0, v[11] = 128, v[12] = 128, v[13] = 128, v[14] = 128;
         }
     if (s_select_act) sce_paf_free(s_select_act), s_select_act = NULL;
     sce_paf_memset(s_emu, 0, sizeof s_emu);
@@ -4508,20 +4510,36 @@ static void opt_apply(void) {
         if (wave_preset_custom(r) >= 0 && wavec()) { /* a custom one: its RGB sliders */
             s_wedit = wave_preset_custom(r);
             opt_set_mode(OPT_WAVE_EDIT);
-            xs_log("wave: custom %d editor open (swatches after saturation)", s_wedit + 1);
+            xs_log("wave: custom %d editor open (swatches after saturation, edge shine %d/255)", s_wedit + 1, s_wavec[s_wedit * WC + 14]);
             return;
         }
         opt_close();
         return;
     case OPT_WAVE_EDIT:
-        if (r == 14 && s_wavec && s_wedit >= 0) { /* Reset to Default: this slot's colours and sliders */
+        if (r == 15 && s_wavec && s_wedit >= 0) { /* Reset to Default: this slot's colours and sliders */
             uint8_t *v = &s_wavec[s_wedit * WC];
             sceClibMemcpy(v, wave_custom_default(s_wedit), 9);
-            v[9] = 128, v[10] = 0, v[11] = 128, v[12] = 128, v[13] = 128;
+            v[9] = 128, v[10] = 0, v[11] = 128, v[12] = 128, v[13] = 128, v[14] = 128;
             s_wedit_dirty = 1;
             save_settings();
             opt_draw();
             xs_log("wave: custom %d reset to default", s_wedit + 1);
+        }
+        if (r == 16 && s_wavec && s_wedit >= 0) { /* Randomize All (user): every colour and slider of this slot */
+            static uint32_t seed;
+            uint8_t *v = &s_wavec[s_wedit * WC];
+            if (!seed) seed = (uint32_t)now_us() | 1;
+            for (int j = 0; j < WC; j++) {
+                seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5; /* xorshift32 */
+                int x = (int)(seed >> 24);
+                /* colours: anything; sliders kept watchable (no frozen or frantic
+                 * wave, no white-out glow) */
+                v[j] = (uint8_t)(j < 9 ? x : j == 10 ? x / 3 : j == 12 ? 64 + x / 2 : 32 + x * 3 / 4);
+            }
+            s_wedit_dirty = 1;
+            save_settings();
+            opt_draw();
+            xs_log("wave: custom %d randomized (sky %02x%02x%02x, ribbon %02x%02x%02x)", s_wedit + 1, v[0], v[1], v[2], v[6], v[7], v[8]);
         }
         return;
     case OPT_WAVE_RGB:
@@ -5672,13 +5690,11 @@ static void log_pool_owners(int used_kb) {
             if (c.get() && ns < 48) seen[ns++] = c.get();
         }
     int rco = ns;
-    /* DXT5 gxt (1 byte a pixel): Sony apps' list icons, wherever they show (a row, the
-     * crumb: test8's -11 KB), and the selected category's gxt */
+    /* DXT5 gxt (1 byte a pixel): the selected category's gxt (Sony apps' icons are
+     * 64 px PNGs now, 4 bytes a pixel like every list icon) */
     auto dxt = [&](graph::Surface *t, int who) {
-        if (who == 1) return s_cat_hd_gxt;
-        for (int i = 0; i < ICON_CACHE && s_icon_surf; i++)
-            if (s_icon_surf[i].get() == t) return s_icon_app[i] >= 0 && s_icon_app[i] < s_app_count && sys_ps3_name(s_icon_app[i]) ? 1 : 0;
-        return 0;
+        (void)t;
+        return who == 1 ? s_cat_hd_gxt : 0;
     };
     auto add = [&](graph::Surface *t, int who) {
         if (!t) return;
@@ -6113,6 +6129,7 @@ static void frame(void *arg) {
     update_clock();
     opt_glow_pulse();
     cat_hd_update();
+    glow_update();
     uint64_t lt0 = now_us();
     unsigned il0 = s_icon_loads;
     layout_bar();
@@ -6698,7 +6715,7 @@ static void icon_cache_name(int app, char *out, int size) {
     icon_cache_name_png(app, out, size);
 }
 static void icon_cache_name_png(int app, char *out, int size) {
-    if (sys_ps3_name(app)) sceClibSnprintf(out, size, "%s_ps3.gxt", s_apps[app].id); /* user: Sony's apps = their PS3 icon, as Sony does: a 64 px DXT5 gxt (4 KB), both styles, no circle, no card */
+    if (sys_ps3_name(app)) sceClibSnprintf(out, size, "%s_ps3.png", s_apps[app].id); /* user: Sony's apps = their PS3 icon, both styles, no circle, no card: a 64 px PNG (16 KB in the pool, the slot's size; DXT5 gxt showed blocks) */
     else if (s_icon_card && !s_apps[app].card_failed) sceClibSnprintf(out, size, "%s_xmb80i.png", s_apps[app].id); /* PS3 Style card (same name card_convert writes) */
     else sceClibSnprintf(out, size, "%s_round64e.png" /* the bubble circle; PS1 bubbles: their case icon uncut (e: made again once for that) */, s_apps[app].id);
 }
@@ -6736,7 +6753,7 @@ static void cache_wipe_if_old(void) {
  * layout, then "<TITLEID> <icon failed><card failed>" for each app that failed.
  * Same key at boot: the flags come back from it and the pass is skipped. */
 #define CACHE_DONE CACHE_DIR "done.txt"
-static void cache_done_key(char *k, int n) { sceClibSnprintf(k, n, "%08X %sh\n", (unsigned)s_apps_key, CACHE_VERSION); } /* h: one pass for the sharp card copies */
+static void cache_done_key(char *k, int n) { sceClibSnprintf(k, n, "%08X %shsp\n", (unsigned)s_apps_key, CACHE_VERSION); } /* h: one pass for the sharp card copies; s: the 128 px Sony icons; p: their PNG copies (test30: pass skipped, no copies, nothing loaded) */
 static int cache_done_load(void) {
     if (!s_apps_key) return 0;
     char k[32];
@@ -6871,16 +6888,23 @@ static int cache_thread(SceSize, void *) {
             if (pass == 0) {
                 icon_src_path(i, path, sizeof path);
                 icon_cache_name(i, name, sizeof name);
-                if (sys_ps3_name(i)) { /* the gxt as it is: GPU-ready, nothing to decode or make */
+                if (sys_ps3_name(i)) { /* the icons folder's PNG as it is: nothing to make */
                     char to[64];
                     sceClibSnprintf(to, sizeof to, CACHE_DIR "%s", name);
-                    SceIoStat st;
+                    SceIoStat st, ss;
                     int n = 0;
-                    uint8_t *b = sceIoGetstat(to, &st) >= 0 ? NULL : read_whole(path, &n, 64 * 1024);
-                    if (b) write_file(to, (const char *)b, n), sce_paf_free(b);
+                    /* copied again when its size differs from the icons folder's
+                     * (user: the 128 px set replaced the 64 px one, 4 KB -> 16 KB) */
+                    int stale = sceIoGetstat(to, &st) < 0 || (sceIoGetstat(path, &ss) >= 0 && ss.st_size != st.st_size);
+                    uint8_t *b = stale ? read_whole(path, &n, 64 * 1024) : NULL;
+                    if (b) {
+                        char old[64]; /* the DXT5 copy from 0.2.2 and before */
+                        sceClibSnprintf(old, sizeof old, CACHE_DIR "%s_ps3.gxt", s_apps[i].id);
+                        sceIoRemove(old), sceIoRemove(to), write_file(to, (const char *)b, n), sce_paf_free(b);
+                    }
                     if (sceIoGetstat(to, &st) < 0) s_apps[i].icon_failed = 1;
                     static int logged;
-                    if (!logged++) xs_log("icons: Sony apps use their PS3 gxt (%s -> %s%s)", path, to, s_apps[i].icon_failed ? ", copy failed" : "");
+                    if (!logged++) xs_log("icons: Sony apps use their PS3 PNG (%s -> %s, %u bytes%s%s)", path, to, (unsigned)st.st_size, b ? ", copied" : "", s_apps[i].icon_failed ? ", copy failed" : "");
                     s_cache_gen++, made++;
                     continue;
                 }
@@ -6926,6 +6950,28 @@ static void start_cache_thread(void) {
  * bar has rested on it for 10 frames, the 64 px one put back on the old */
 static const char *const k_cat_hd[NCAT_FIXED] = {"cat_settings", "cat_photo", "cat_music", "cat_video",
                                                  "cat_game", "cat_network", "cat_utilities", "cat_emulators"};
+/* user: the rco's 64 px DXT5 focus glow, stretched ~2x, showed bands and blocks.
+ * A 64 px PNG from the icons folder replaces it once, well after boot (the rco
+ * stays as it is: a new glow inside the rco kept the Vita on the PS logo).
+ * Missing or not loaded: the rco's glow stays. 16 KB of pool */
+static void glow_update(void) {
+    static int frames;
+    if (!s_glow || !s_theme_loaded || frames < 0 || ++frames < 120) return; /* ~2 s after the theme */
+    frames = -1;
+    const char *path = "ur0:data/psp2xmb/icons/focus_glow.png";
+    SceIoStat st;
+    if (sceIoGetstat(path, &st) < 0) {
+        xs_log("glow: %s not there, the rco's DXT5 glow stays", path);
+        return;
+    }
+    intrusive_ptr<graph::Surface> surf = load_png_file(path);
+    if (!surf.get()) {
+        xs_log("glow: %s not loaded, the rco's DXT5 glow stays", path);
+        return;
+    }
+    s_glow->SetTexture(surf);
+    xs_log("glow: PNG focus glow on (%s, %d x %d)", path, (int)surf->GetWidth(), (int)surf->GetHeight());
+}
 static void cat_hd_update(void) {
     static int hd = -1, want = -1, rest, failed;
     if (s_icon_set || !s_theme_loaded || failed > 3) return;
@@ -7072,7 +7118,7 @@ static void open_page(void) {
     xs_log("icon cache: %d slots (%d KB)", ICON_CACHE, ICON_CACHE * 16);
     swatch_draw(); /* hidden now: found after opt_draw, they sat at the centre until the Colour panel */
     xs_log("colour swatches %s", s_swatch[0] && s_swatch_sel ? "found" : "missing (old rco?)");
-    xs_log("focus glow %s (DXT5 gxt, 4 KB)", s_glow ? "found" : "missing (old rco?)");
+    xs_log("focus glow %s (DXT5 gxt, 4 KB; the icons folder's PNG replaces it after boot)", s_glow ? "found" : "missing (old rco?)");
     s_dim_plane = s_page->FindChild("xmb_dim");
     s_crumb = (ui::Text *)s_page->FindChild("xmb_crumb");
     s_crumb_icon = s_page->FindChild("xmb_crumb_icon");
