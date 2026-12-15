@@ -463,6 +463,7 @@ static int s_flist_n;
 static ui::Text *s_items[ITEM_SLOTS];
 static ui::Widget *s_item_icons[ITEM_SLOTS];
 static ui::Widget *s_glow; /* soft glow behind the selected icon (RCO xmb_focus_glow) */
+static ui::Widget *s_plate; /* soft dark plate behind the selected title (RCO xmb_sel_plate: the row glow, tinted black) */
 static ui::Text *s_sub, *s_empty; /* PS3 grey line under the selected item; empty-list message */
 static float s_item_scroll;
 
@@ -1587,10 +1588,10 @@ static const char *system_uri(const wchar_t *t) {
  * texture isn't padded). */
 #define ITEM_BOX_FOCUS 88.0f /* user: 97 (the PS3 194 at 1080p) felt too big */
 #define ITEM_BOX_UNFOCUS 38.0f /* user: was 41 */
-#define ITEM_TEXT_ACTIVE (34.0f / 30.0f)            /* ITEM_TEXT_ACTIVE_SIZE / ITEM_TEXT_SIZE */
+#define ITEM_TEXT_ACTIVE (36.0f / 30.0f)            /* ITEM_TEXT_ACTIVE_SIZE / ITEM_TEXT_SIZE (was 34: the selected title a little larger) */
 /* type hierarchy (PS3): titles white, secondary lines (game info, empty
  * list) at 68%, rows away from the focus 55% (layout_items); sub line 14 pt,
- * clock 16, category label 18, titles 19 (selected x1.13) */
+ * clock 16, category label 18, titles 19 (selected x1.2) */
 #define TXT_SECONDARY 0.68f
 
 static intrusive_ptr<graph::Surface> load_cached(const char *cache_name);
@@ -2119,7 +2120,7 @@ static void layout_items(void) {
     float xo = (s_open_folder ? 125.0f * (1.0f - fa) : -125.0f * fa) + sw_x;
     drawn_cat = s_selected;
 
-    int glow_set = 0, sub_set = 0;
+    int glow_set = 0, sub_set = 0, plate_set = 0;
     static int sub_entry = -2, sub_gen = -1;
     if (s_empty) { /* PS3: an empty category says so */
         static int empty_shown = -1;
@@ -2275,6 +2276,20 @@ static void layout_items(void) {
             s_glow->SetScale(gx, gy, 1.0f);
             s_glow->SetColor(1.0f, 1.0f, 1.0f, icon_ok[k] ? 0.55f * f * (1.0f - DIM_FADE * s_dim) : 0.0f); /* #8: no glow blob before its icon */
             glow_set = 1;
+        }
+        if (s_plate && pos == s_item && t) { /* readable over bright waves: a soft shadow behind the selected title only */
+            s_plate->SetPos(snapf(ITEM_TEXT_X - 14.0f + 180.0f + xo), snapf(y - (sub_set ? 9.0f : 0.0f)), 0.0f);
+            s_plate->SetScale(1.0f, sub_set ? 1.45f : 1.0f, 1.0f); /* taller with the game info line above the title */
+            s_plate->SetColor(0.0f, 0.0f, 0.0f, 0.30f * f * f * (1.0f - DIM_FADE * s_dim));
+            plate_set = 1;
+        }
+    }
+    if (s_plate) {
+        static int plate_shown = -1;
+        if (plate_set != plate_shown) {
+            plate_set ? s_plate->Show() : s_plate->Hide();
+            if (plate_shown < 0) xs_log("selected row: shadow plate behind the title, title %d%% of the others", (int)(ITEM_TEXT_ACTIVE * 100.0f + 0.5f));
+            plate_shown = plate_set;
         }
     }
     if (s_sub && !sub_set) s_sub->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
@@ -7272,6 +7287,8 @@ static void open_page(void) {
     opt_draw(); /* hidden */
     s_bg = s_page->FindChild("xmb_bg");
     s_glow = s_page->FindChild("xmb_focus_glow");
+    s_plate = s_page->FindChild("xmb_sel_plate");
+    if (s_plate) s_plate->SetColor(0.0f, 0.0f, 0.0f, 0.0f), s_plate->Hide();
     s_root = s_page->FindChild("xmb_root");
     s_sub = (ui::Text *)s_page->FindChild("xmb_item_sub");
     s_empty = (ui::Text *)s_page->FindChild("xmb_empty");
