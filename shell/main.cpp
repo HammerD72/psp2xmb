@@ -2851,7 +2851,13 @@ static void layout_bar(void) {
         s_cat[i]->SetScale(scale, scale, 1.0f);
         s_cat[i]->SetColor(1.0f, 1.0f, 1.0f, alpha);
     }
-    if (s_label) s_label->SetPos(snapf(SEL_X), snapf(CAT_LABEL_Y), 0.0f), s_label->SetColor(1.0f, 1.0f, 1.0f, 1.0f - fa);
+    /* user: Game, Network, Utilities and Emulators read a little left of
+     * their icons (the art sits right of centre: Game +1.5 px, Utilities +3) */
+    static const signed char k_label_dx[NCAT_FIXED] = {0, 0, 0, 0, 2, 2, 3, 2};
+    float ldx = s_selected >= 0 && s_selected < NCAT_FIXED ? (float)k_label_dx[s_selected] : 0.0f;
+    if (s_label) s_label->SetPos(snapf(SEL_X + ldx), snapf(CAT_LABEL_Y), 0.0f), s_label->SetColor(1.0f, 1.0f, 1.0f, 1.0f - fa);
+    static int ldx_logged;
+    if (ldx > 0.0f && !ldx_logged++) xs_log("category label: %s nudged %d px right", cat_name(s_selected), (int)ldx);
     /* breadcrumb (user): the folder icon keeps the focused row's size and
      * slides from its row (SEL_X) to screen x 158, on the opened list's
      * focus line, so it lines up with the first item; no "<" */
