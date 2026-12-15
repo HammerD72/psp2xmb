@@ -10,10 +10,6 @@
         <plane style="xmb_style_icon" texture="tex_cat_game" id="xmb_bg">
           <layout_hint size="960, 544" />
         </plane>
-        <!-- PS3 depth: soft darkening toward the edges, over the wave, under everything else -->
-        <plane style="xmb_style_icon" texture="tex_vignette" id="xmb_vignette">
-          <layout_hint size="960, 544" />
-        </plane>
         <!-- C2: dims the background behind the Options panel -->
         <plane style="xmb_style_panel" id="xmb_dim">
           <layout_hint size="960, 544" />
@@ -395,7 +391,6 @@
     <texture src="texture/swatch_sel.png" type="texture/png" id="tex_swatch_sel" />
     <texture src="texture/slider.png" type="texture/png" id="tex_slider" />
     <texture src="texture/knob.png" type="texture/png" id="tex_knob" />
-    <texture src="texture/vignette.png" type="texture/png" id="tex_vignette" />
     <texture src="texture/row_glow.gxt" type="texture/gxt" id="tex_row_glow" />
     <texture src="texture/folder.gxt" type="texture/gxt" id="tex_folder" />
     <texture src="texture/folder_game.gxt" type="texture/gxt" id="tex_folder_game" />

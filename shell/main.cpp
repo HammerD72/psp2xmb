@@ -7369,9 +7369,6 @@ static void open_page(void) {
     swatch_draw(); /* hidden now: found after opt_draw, they sat at the centre until the Colour panel */
     xs_log("colour swatches %s", s_swatch[0] && s_swatch_sel ? "found" : "missing (old rco?)");
     xs_log("focus glow %s (DXT5 gxt, 4 KB; the icons folder's PNG replaces it after boot)", s_glow ? "found" : "missing (old rco?)");
-    ui::Widget *vig = s_page->FindChild("xmb_vignette"); /* static: placed once, never changes */
-    if (vig) vig->SetPos(0.0f, 0.0f, 0.0f), vig->SetColor(1.0f, 1.0f, 1.0f, 1.0f);
-    xs_log("vignette %s", vig ? "on (48x27 PNG stretched, 5 KB)" : "missing (old rco?)");
     s_dim_plane = s_page->FindChild("xmb_dim");
     s_crumb = (ui::Text *)s_page->FindChild("xmb_crumb");
     s_crumb_icon = s_page->FindChild("xmb_crumb_icon");
