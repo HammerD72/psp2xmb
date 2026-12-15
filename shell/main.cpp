@@ -3340,8 +3340,14 @@ static void rescan_if_installed(void) {
     scan_apps();
     load_state();
     xs_log("apps: rescan held the UI %d ms", (int)((now_us() - rt) / 1000));
+    /* load_state() put the bar on the saved / start category; the cursor
+     * goes back to where it was, so the bar must follow it (issue #15: name
+     * and icon of another category until the next press) */
+    if (sel < 0 || sel >= NCAT || cat_off(sel)) sel = s_selected;
+    xs_log("apps: after the rescan, category %d (bar was at %d)", sel, s_selected);
     s_selected = sel;
     s_item = it < s_list_n[sel] ? it : 0;
+    anim_snap(&s_cat_anim, (float)cat_vpos(sel));
     anim_snap(&s_item_anim, (float)s_item);
     set_label();
     s_cache_done = 0;
