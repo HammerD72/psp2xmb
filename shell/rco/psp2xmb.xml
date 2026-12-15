@@ -162,6 +162,37 @@
         <plane style="xmb_style_icon" texture="tex_opt_panel" id="xmb_opt_bg">
           <layout_hint size="420, 544" />
         </plane>
+        <!-- panel dividers: 0 under the title, 1-9 between the rows (plain planes, no texture) -->
+        <plane style="xmb_style_icon" id="xmb_opt_div_0">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_1">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_2">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_3">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_4">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_5">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_6">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_7">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_8">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_9">
+          <layout_hint size="330, 1" />
+        </plane>
         <plane style="xmb_style_icon" texture="tex_row_glow" id="xmb_opt_glow">
           <layout_hint size="360, 44" />
         </plane>

@@ -3041,12 +3041,18 @@ static ui::Text *s_opt_title, *s_opt_rows[OPT_ROWS];
  * only changes its alpha (opt_glow_pulse). */
 static ui::Widget *s_opt_glow;
 static float s_opt_glow_y = -1000.0f; /* < -999: hidden */
+/* the selected row's glow takes the colourway's hue (white on PS3 Black),
+ * set by opt_draw from the panel's tint */
+static float s_opt_tint[3] = {1.0f, 1.0f, 1.0f};
+/* dividers: 0 under the title, 1..9 between the rows */
+#define OPT_DIVS 10
+static ui::Widget *s_opt_div[OPT_DIVS];
 static void opt_glow_pulse(void) {
     if (!s_opt_glow || s_opt_glow_y < -999.0f) return;
     /* breathing: smoothstep of a triangle wave, 1.6 s period, alpha .16 .. .34 */
     float t = (float)(now_us() % 1600000) / 1600000.0f, tri = t < 0.5f ? t * 2.0f : 2.0f - t * 2.0f;
     float s = tri * tri * (3.0f - 2.0f * tri);
-    s_opt_glow->SetColor(1.0f, 1.0f, 1.0f, 0.16f + 0.18f * s);
+    s_opt_glow->SetColor(s_opt_tint[0], s_opt_tint[1], s_opt_tint[2], 0.16f + 0.18f * s);
 }
 static int s_opt_sel, s_opt_app = -1; /* s_opt_open: declared with s_dim */
 
@@ -3717,6 +3723,10 @@ static void opt_draw(void) {
             for (int i = 0; i < 3; i++) c[i] = c[i] * 0.9f;
         }
         s_opt_bg->SetColor(c[0], c[1], c[2], a);
+        /* the selection glow: the colourway's hue, kept light (grey -> white) */
+        float m = c[0] > c[1] ? c[0] : c[1];
+        m = m > c[2] ? m : c[2];
+        for (int i = 0; i < 3; i++) s_opt_tint[i] = m > 0.0f ? 0.55f + 0.45f * c[i] / m : 1.0f;
     }
     if (s_opt_title) {
         static const wchar_t *const titles[7] = {L"Options", L"Information", L"Move to", L"XMB Settings", L"Hidden apps", L"Move to Folder", L"Colour"};
@@ -3782,6 +3792,16 @@ static void opt_draw(void) {
         t->SetPos(rx, ry, 0.0f); /* fixed X: no shift on focus */
         t->SetColor(1.0f, 1.0f, 1.0f, s_opt_mode == OPT_INFO ? (r == 0 ? 1.0f : 0.8f) : sel ? 1.0f : TXT_SECONDARY);
         if (sel) glow_y = ry, glow_x = rx;
+    }
+    /* dividers: a line under the title, hairlines between the rows shown (not
+     * in the Colour / wave editor panels: swatches and sliders there) */
+    int divs = s_opt_mode != OPT_WAVE && s_opt_mode != OPT_WAVE_EDIT && s_opt_mode != OPT_WAVE_RGB;
+    int rows_shown = n - s_opt_top < shown ? n - s_opt_top : shown;
+    for (int k = 0; k < OPT_DIVS; k++) {
+        if (!s_opt_div[k]) continue;
+        float da = !s_opt_open ? 0.0f : k == 0 ? 0.30f : divs && k < rows_shown ? 0.08f : 0.0f;
+        s_opt_div[k]->SetPos(480.0f - 190.0f, k == 0 ? 170.0f : 140.0f - (k - 1) * 40.0f - 20.0f, 0.0f);
+        s_opt_div[k]->SetColor(1.0f, 1.0f, 1.0f, da);
     }
     s_opt_glow_y = s_opt_open ? glow_y : -1000.0f;
     if (s_opt_glow) {
@@ -7311,6 +7331,14 @@ static void open_page(void) {
         s_sl_knob[k] = s_page->FindChild(sid);
     }
     xs_log("wave editor: %d slider bars (saturation) %s", SLIDERS, s_sl_knob[SLIDERS - 1] ? "found" : "missing (old rco?)");
+    int divs_found = 0;
+    for (int k = 0; k < OPT_DIVS; k++) {
+        char id[20];
+        sceClibSnprintf(id, sizeof id, "xmb_opt_div_%d", k);
+        s_opt_div[k] = s_page->FindChild(id);
+        if (s_opt_div[k]) s_opt_div[k]->SetColor(1.0f, 1.0f, 1.0f, 0.0f), divs_found++;
+    }
+    xs_log("options panel: %d dividers, selection glow in the colourway's hue", divs_found);
     s_opt_glow = s_page->FindChild("xmb_opt_glow");
     if (s_opt_glow) s_opt_glow->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
     xs_log("row glow %s", s_opt_glow ? "found" : "missing (old rco?)");
