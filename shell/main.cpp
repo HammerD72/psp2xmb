@@ -7116,6 +7116,28 @@ static void ovr_apply(void) {
         xs_log("custom icon: wide, %s %s for the PS3 Style card", dst, cok ? "made" : "FAILED");
     }
 }
+/* Sony's apps: the icons folder's PS3 PNG copied into the cache as it is
+ * (nothing to convert). Done before the game pass (issue #13: with 700+
+ * games the Settings icons waited behind every game's conversion). */
+static void sys_icon_copy(int i, const char *path, const char *name) {
+    char to[64];
+    sceClibSnprintf(to, sizeof to, CACHE_DIR "%s", name);
+    SceIoStat st, ss;
+    int n = 0;
+    /* copied again when its size differs from the icons folder's
+     * (user: the 128 px set replaced the 64 px one, 4 KB -> 16 KB) */
+    int stale = sceIoGetstat(to, &st) < 0 || (sceIoGetstat(path, &ss) >= 0 && ss.st_size != st.st_size);
+    uint8_t *b = stale ? read_whole(path, &n, 64 * 1024) : NULL;
+    if (b) {
+        char old[64]; /* the DXT5 copy from 0.2.2 and before */
+        sceClibSnprintf(old, sizeof old, CACHE_DIR "%s_ps3.gxt", s_apps[i].id);
+        sceIoRemove(old), sceIoRemove(to), write_file(to, (const char *)b, n), sce_paf_free(b);
+    }
+    if (sceIoGetstat(to, &st) < 0) s_apps[i].icon_failed = 1;
+    static int logged;
+    if (!logged++) xs_log("icons: Sony apps use their PS3 PNG (%s -> %s, %u bytes%s%s)", path, to, (unsigned)st.st_size, b ? ", copied" : "", s_apps[i].icon_failed ? ", copy failed" : "");
+    s_cache_gen++;
+}
 static int cache_thread(SceSize, void *) {
     sceIoMkdir("ux0:data/psp2xmb", 0777);
     sceIoMkdir(CACHE_DIR, 0777);
@@ -7138,6 +7160,19 @@ static int cache_thread(SceSize, void *) {
     }
     char path[64], name[32];
     int made = 0;
+    { /* Sony's apps first: small copies, so Settings and XMB Settings never wait for the games */
+        int n_sys = 0;
+        uint64_t t = now_us();
+        for (int i = 0; i < s_app_count; i++)
+            if (s_apps[i].system != 3 && sys_ps3_name(i)) {
+                while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+                icon_src_path(i, path, sizeof path);
+                icon_cache_name(i, name, sizeof name);
+                sys_icon_copy(i, path, name);
+                n_sys++, made++;
+            }
+        xs_log("cache: %d Sony app icons ready first, %u ms (before the games)", n_sys, (unsigned)((now_us() - t) / 1000));
+    }
     /* icons first (small, needed for the list), then backgrounds */
     for (int pass = 0; pass < 1; pass++) /* pass 1 (backgrounds) parked */
         for (int i = 0; i < s_app_count; i++) {
@@ -7148,26 +7183,7 @@ static int cache_thread(SceSize, void *) {
             if (pass == 0) {
                 icon_src_path(i, path, sizeof path);
                 icon_cache_name(i, name, sizeof name);
-                if (sys_ps3_name(i)) { /* the icons folder's PNG as it is: nothing to make */
-                    char to[64];
-                    sceClibSnprintf(to, sizeof to, CACHE_DIR "%s", name);
-                    SceIoStat st, ss;
-                    int n = 0;
-                    /* copied again when its size differs from the icons folder's
-                     * (user: the 128 px set replaced the 64 px one, 4 KB -> 16 KB) */
-                    int stale = sceIoGetstat(to, &st) < 0 || (sceIoGetstat(path, &ss) >= 0 && ss.st_size != st.st_size);
-                    uint8_t *b = stale ? read_whole(path, &n, 64 * 1024) : NULL;
-                    if (b) {
-                        char old[64]; /* the DXT5 copy from 0.2.2 and before */
-                        sceClibSnprintf(old, sizeof old, CACHE_DIR "%s_ps3.gxt", s_apps[i].id);
-                        sceIoRemove(old), sceIoRemove(to), write_file(to, (const char *)b, n), sce_paf_free(b);
-                    }
-                    if (sceIoGetstat(to, &st) < 0) s_apps[i].icon_failed = 1;
-                    static int logged;
-                    if (!logged++) xs_log("icons: Sony apps use their PS3 PNG (%s -> %s, %u bytes%s%s)", path, to, (unsigned)st.st_size, b ? ", copied" : "", s_apps[i].icon_failed ? ", copy failed" : "");
-                    s_cache_gen++, made++;
-                    continue;
-                }
+                if (sys_ps3_name(i)) continue; /* copied before this pass (sys_icon_copy) */
                 int ps1 = ps1_extract(i);
                 if (ps1 && sceClibStrncmp(path, OVR_DIR, sizeof OVR_DIR - 1)) sceClibSnprintf(path, sizeof path, CACHE_DIR "%s_ps1i.png", s_apps[i].id); /* the case, both styles */
                 /* test8 log: booted in PS3 Style, icon_cache_name gave the card's name, so the
