@@ -142,6 +142,10 @@
           <layout_hint size="280, 28" />
         </text>
         <!-- battery %, its own text so it can pulse while charging; left-aligned after the time -->
+        <!-- charging: a small white bolt left of the battery % (steady); code places it -->
+        <plane style="xmb_style_icon" texture="tex_bolt" id="xmb_bat_bolt">
+          <layout_hint size="10, 15" />
+        </plane>
         <text style="xmb_style_battery" id="xmb_battery">
           <layout_hint size="60, 28" />
         </text>
@@ -391,6 +395,7 @@
     <texture src="texture/swatch_sel.png" type="texture/png" id="tex_swatch_sel" />
     <texture src="texture/slider.png" type="texture/png" id="tex_slider" />
     <texture src="texture/knob.png" type="texture/png" id="tex_knob" />
+    <texture src="texture/bolt.png" type="texture/png" id="tex_bolt" />
     <texture src="texture/row_glow.png" type="texture/png" id="tex_row_glow" />
     <texture src="texture/folder.gxt" type="texture/gxt" id="tex_folder" />
     <texture src="texture/folder_game.gxt" type="texture/gxt" id="tex_folder_game" />
