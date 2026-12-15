@@ -59,8 +59,8 @@ Use: find the symbol here, then read ~40 lines around file:line. Never read whol
 ## tools/make_panel.py (55 lines)
 - **functions**: over:19, lerp:25, erf_cdf:27, gradient:30, chunk:50
 
-## tools/make_rowglow.py (22 lines)
-- **functions**: chunk:17
+## tools/make_rowglow.py (25 lines)
+- **functions**: chunk:20
 
 ## tools/make_swatch.py (35 lines)
 - **functions**: png:9, swatch:19, sel:24

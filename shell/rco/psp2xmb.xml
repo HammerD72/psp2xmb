@@ -391,7 +391,7 @@
     <texture src="texture/swatch_sel.png" type="texture/png" id="tex_swatch_sel" />
     <texture src="texture/slider.png" type="texture/png" id="tex_slider" />
     <texture src="texture/knob.png" type="texture/png" id="tex_knob" />
-    <texture src="texture/row_glow.gxt" type="texture/gxt" id="tex_row_glow" />
+    <texture src="texture/row_glow.png" type="texture/png" id="tex_row_glow" />
     <texture src="texture/folder.gxt" type="texture/gxt" id="tex_folder" />
     <texture src="texture/folder_game.gxt" type="texture/gxt" id="tex_folder_game" />
     <texture src="texture/folder_emu.gxt" type="texture/gxt" id="tex_folder_emu" />

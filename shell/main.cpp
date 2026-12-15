@@ -3034,10 +3034,10 @@ static float s_opt_tint[3] = {1.0f, 1.0f, 1.0f};
 static ui::Widget *s_opt_div[OPT_DIVS];
 static void opt_glow_pulse(void) {
     if (!s_opt_glow || s_opt_glow_y < -999.0f) return;
-    /* breathing: smoothstep of a triangle wave, 1.6 s period, alpha .16 .. .34 */
+    /* breathing: smoothstep of a triangle wave, 1.6 s period */
     float t = (float)(now_us() % 1600000) / 1600000.0f, tri = t < 0.5f ? t * 2.0f : 2.0f - t * 2.0f;
     float s = tri * tri * (3.0f - 2.0f * tri);
-    s_opt_glow->SetColor(s_opt_tint[0], s_opt_tint[1], s_opt_tint[2], 0.16f + 0.18f * s);
+    s_opt_glow->SetColor(s_opt_tint[0], s_opt_tint[1], s_opt_tint[2], 0.08f + 0.10f * s); /* fainter (user): .08 .. .18 */
 }
 static int s_opt_sel, s_opt_app = -1; /* s_opt_open: declared with s_dim */
 
@@ -7364,7 +7364,7 @@ static void open_page(void) {
         s_opt_div[k] = s_page->FindChild(id);
         if (s_opt_div[k]) s_opt_div[k]->SetColor(1.0f, 1.0f, 1.0f, 0.0f), divs_found++;
     }
-    xs_log("options panel: %d dividers, selection glow in the colourway's hue", divs_found);
+    xs_log("options panel: %d dividers, selection glow in the colourway's hue (96x24 PNG, 8-18%%)", divs_found);
     s_opt_glow = s_page->FindChild("xmb_opt_glow");
     if (s_opt_glow) s_opt_glow->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
     xs_log("row glow %s", s_opt_glow ? "found" : "missing (old rco?)");
