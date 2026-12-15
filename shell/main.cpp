@@ -665,6 +665,21 @@ static void scan_dir(const char *base, int system, Scratch &sfo, int limit) {
         s_sfo_version = a->version;
         int got = sfo_title(path, a->title, 64, a->stitle, sfo);
         s_sfo_version = NULL;
+        if (!system) { /* an installed update: its param.sfo has the version that runs (issue #10) */
+            sceClibSnprintf(path, sizeof path, "ux0:patch/%s/sce_sys/param.sfo", a->id);
+            SceIoStat st;
+            if (sceIoGetstat(path, &st) >= 0) {
+                char base_ver[8];
+                sceClibMemcpy(base_ver, a->version, sizeof base_ver);
+                wchar_t ptitle[64];
+                s_sfo_version = a->version;
+                sfo_title(path, ptitle, 64, NULL, sfo);
+                s_sfo_version = NULL;
+                if (!a->version[0]) sceClibMemcpy(a->version, base_ver, sizeof base_ver);
+                static int logged;
+                if (logged++ < 3) xs_log("apps: %s version %s from ux0:patch (game %s)", a->id, a->version, base_ver[0] ? base_ver : "-");
+            }
+        }
         if (!got) {
             if (system) continue; /* background services have no title: not apps */
             utf8_to_w(a->id, 9, a->title, 64);
@@ -1290,20 +1305,27 @@ static void icons_boot_check(void);
 #define APPS_CACHE_MAGIC 0x31505841u /* "AXP1" */
 static uint32_t apps_key(void) {
     uint32_t h = 2166136261u;
-    SceUID d = sceIoDopen("ux0:app");
-    if (d < 0) return 0;
-    SceIoDirent e;
-    for (;;) {
-        sce_paf_memset(&e, 0, sizeof e);
-        if (sceIoDread(d, &e) <= 0) break;
-        const uint8_t *k[2] = {(const uint8_t *)e.d_name, (const uint8_t *)&e.d_stat.st_mtime};
-        int kn[2] = {(int)sceClibStrnlen(e.d_name, 256), (int)sizeof e.d_stat.st_mtime};
-        uint32_t x = 2166136261u; /* each entry hashed alone, then summed: the folder order doesn't matter */
-        for (int j = 0; j < 2; j++)
-            for (int i = 0; i < kn[j]; i++) x = (x ^ k[j][i]) * 16777619u;
-        h += x;
+    /* ux0:patch too: a game update changes the version shown (issue #10) */
+    static const char *const dirs[2] = {"ux0:app", "ux0:patch"};
+    for (int di = 0; di < 2; di++) {
+        SceUID d = sceIoDopen(dirs[di]);
+        if (d < 0) {
+            if (!di) return 0;
+            continue; /* no updates installed */
+        }
+        SceIoDirent e;
+        for (;;) {
+            sce_paf_memset(&e, 0, sizeof e);
+            if (sceIoDread(d, &e) <= 0) break;
+            const uint8_t *k[2] = {(const uint8_t *)e.d_name, (const uint8_t *)&e.d_stat.st_mtime};
+            int kn[2] = {(int)sceClibStrnlen(e.d_name, 256), (int)sizeof e.d_stat.st_mtime};
+            uint32_t x = 2166136261u + (uint32_t)di; /* each entry hashed alone, then summed: the folder order doesn't matter */
+            for (int j = 0; j < 2; j++)
+                for (int i = 0; i < kn[j]; i++) x = (x ^ k[j][i]) * 16777619u;
+            h += x;
+        }
+        sceIoDclose(d);
     }
-    sceIoDclose(d);
     return h ? h : 1;
 }
 static int apps_cache_load(uint32_t key) {
