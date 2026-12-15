@@ -4680,9 +4680,18 @@ static void touch_input(void) {
     int x = on ? td.report[0].x / 2 : 0, y = on ? td.report[0].y / 2 : 0; /* panel 1920x1088 -> screen */
     uint64_t now = now_us();
     if (on && !down) {
+        /* the clock block (date, time, line: x 664..944, y 32..80) and the
+         * status bar above it open Sony's notifications (issue #5: the old
+         * 200x32 corner took a few taps) */
+        if (x >= 640 && y < 88) {
+            down = 2;
+            static int logged_tap;
+            if (!logged_tap) logged_tap = 1, xs_log("notifications: tap at %d,%d in the clock area (x >= 640, y < 88)", x, y);
+            notif_open("tap on the clock / top-right corner");
+            return;
+        }
         if (y < 32) { /* the status bar's edge: not ours */
             down = 2;
-            if (x >= 760) notif_open("tap in the top-right corner"); /* Sony's notification circle */
             return;
         }
         down = 1, sx = x, sy = ly = y, axis = 0, applied = 0, start_item = s_item, t0 = tl = now, vy = 0.0f;
