@@ -30,7 +30,7 @@ def cover(poly, dx=0.0, dy=0.0):
     return out
 
 bolt = cover(P)
-shadow = cover(P, 0.8, 0.8)
+shadow = cover(P, 0.6, 0.6)
 # blur the shadow a little (3x3 box)
 sh = [[sum(shadow[yy][xx] for yy in range(max(0, y - 1), min(H, y + 2)) for xx in range(max(0, x - 1), min(W, x + 2))) / 9
        for x in range(W)] for y in range(H)]
@@ -38,7 +38,7 @@ raw = b""
 for y in range(H):
     raw += b"\0"
     for x in range(W):
-        b, s = bolt[y][x], sh[y][x] * 0.75
+        b, s = bolt[y][x], sh[y][x] * 0.3  # faint (user: 0.75 stuck out)
         a = b + s * (1 - b)
         v = int(255 * (b / a) + 0.5) if a > 0 else 0
         raw += bytes((v, v, v, int(a * 255 + 0.5)))

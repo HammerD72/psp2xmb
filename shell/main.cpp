@@ -2931,7 +2931,7 @@ static void clock_place(int minute_of_day) {
     int key = (((i + 1) * 2 + s_bat_room) * 2 + chg) * 4 + (s_bat_digits & 3);
     if (key == placed) return;
     if (s_oled && placed < 0) xs_log("oled: clock drift on, step %d", i);
-    if (placed == -1000) xs_log("clock: placed, battery %% at x %d", (int)(944.0f - (float)BAT_ROOM + 6.0f));
+    if (placed == -1000) xs_log("clock: placed, battery %% at x %d (bolt: faint shadow)", (int)(944.0f - (float)BAT_ROOM + 6.0f));
     placed = key;
     float dx = i >= 0 ? (float)k_drift[i][0] : 0.0f, dy = i >= 0 ? (float)k_drift[i][1] : 0.0f;
     float room = s_bat_room ? (float)BAT_ROOM : 0.0f;
