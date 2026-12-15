@@ -2891,6 +2891,7 @@ static void update_dim(void) {
  * (which stays: hiding it would touch launch/Quick Menu ordering). Polled
  * every 2 s, SetString only when the minute changes. */
 extern "C" int scePowerGetBatteryLifePercent(void);
+extern "C" int scePowerIsBatteryCharging(void);
 /* sfx.cpp: PS3 sounds, played by their own thread (never blocks a frame) */
 enum { SFX_CURSOR, SFX_DECIDE, SFX_CANCEL, SFX_OPTION, SFX_CATEGORY, SFX_OK, SFX_NG };
 extern "C" void sfx_play(int id);
@@ -2901,6 +2902,12 @@ static int s_sfx_on = 1;
 static ui::Text *s_clock;
 static void wave_clock_tick(int month, int day, int hour, int minute);
 static ui::Widget *s_clock_line;
+/* battery %: its own text (rco xmb_battery, left-aligned) after the time, so
+ * only the number pulses while charging. BAT_ROOM px are kept for "100%";
+ * the date/time ends that much further left while the % is shown. */
+static ui::Text *s_battery;
+static int s_bat_room, s_bat_pulse; /* % shown (room kept), charging (pulse) */
+#define BAT_ROOM 52
 /* OLED care: the clock band (text + line) steps around an 8-step loop, one
  * step a minute, at most 3 px each way, so its glyph edges never sit on
  * the same pixels for hours. Off: the base place (text ends at screen x 944). */
@@ -2908,11 +2915,13 @@ static void clock_place(int minute_of_day) {
     static const signed char k_drift[8][2] = {{0, 0}, {2, 1}, {3, 0}, {2, -1}, {0, -2}, {-2, -1}, {-3, 0}, {-2, 1}};
     static int placed = -2;
     int i = s_oled ? minute_of_day & 7 : -1;
-    if (i == placed) return;
+    if (i * 2 + s_bat_room == placed) return;
     if (s_oled && placed < 0) xs_log("oled: clock drift on, step %d", i);
-    placed = i;
+    placed = i * 2 + s_bat_room;
     float dx = i >= 0 ? (float)k_drift[i][0] : 0.0f, dy = i >= 0 ? (float)k_drift[i][1] : 0.0f;
-    if (s_clock) s_clock->SetPos(944.0f - 140.0f - 480.0f + dx, 272.0f - 52.0f + dy, 0.0f);
+    float room = s_bat_room ? (float)BAT_ROOM : 0.0f;
+    if (s_clock) s_clock->SetPos(944.0f - 140.0f - 480.0f - room + dx, 272.0f - 52.0f + dy, 0.0f);
+    if (s_battery) s_battery->SetPos(944.0f - (float)BAT_ROOM + 6.0f + 30.0f - 480.0f + dx, 272.0f - 52.0f + dy, 0.0f);
     if (s_clock_line) s_clock_line->SetPos(944.0f - 110.0f - 480.0f + dx, 272.0f - 66.0f + dy, 0.0f);
 }
 static void update_clock(void) {
@@ -2931,22 +2940,35 @@ static void update_clock(void) {
     int bat = scePowerGetBatteryLifePercent(); /* user-approved ScePower */
     if (bat < 0 || bat > 100) bat = -1;
     if (!s_bat_on) bat = -1;
-    int key = (((dt.month * 32 + dt.day) * 24 + dt.hour) * 60 + dt.minute) * 128 + (bat + 1);
+    /* charging: the % pulses; plugged in at 100% (full) it stays still */
+    int chg = bat >= 0 && bat < 100 && scePowerIsBatteryCharging() > 0;
+    int key = ((((dt.month * 32 + dt.day) * 24 + dt.hour) * 60 + dt.minute) * 128 + (bat + 1)) * 2 + chg;
     if (key == shown && !s_clock_force) return;
     s_clock_force = 0;
     if (shown == -1) xs_log("clock: battery %d%%", bat);
+    static int chg_logged = -1;
+    if (chg != chg_logged) chg_logged = chg, xs_log("clock: battery %d%%, %s", bat, chg ? "charging: the % pulses" : "not charging: the % stays still");
     shown = key;
+    s_bat_pulse = chg && s_battery;
+    s_bat_room = bat >= 0 && s_battery;
     wave_clock_tick(dt.month, dt.day, dt.hour, dt.minute);
     clock_place(dt.hour * 60 + dt.minute);
     int h = dt.hour % 12;
     char b[32];
     int n = sceClibSnprintf(b, sizeof b, "%d/%d  %d:%02d %s", dt.month, dt.day, h ? h : 12, dt.minute, dt.hour < 12 ? "AM" : "PM");
-    if (bat >= 0 && n > 0 && n < (int)sizeof b) sceClibSnprintf(b + n, sizeof b - n, "  %d%%", bat);
+    /* an old rco without xmb_battery: the % stays in the clock line (no pulse) */
+    if (bat >= 0 && !s_battery && n > 0 && n < (int)sizeof b) sceClibSnprintf(b + n, sizeof b - n, "  %d%%", bat);
     wchar_t w[32];
     int i = 0;
     for (; b[i] && i < 31; i++) w[i] = (wchar_t)(unsigned char)b[i];
     w[i] = 0;
     s_clock->SetString(paf::wstring(w));
+    if (s_battery) {
+        n = bat >= 0 ? sceClibSnprintf(b, sizeof b, "%d%%", bat) : 0;
+        for (i = 0; i < n && i < 31; i++) w[i] = (wchar_t)(unsigned char)b[i];
+        w[i] = 0;
+        s_battery->SetString(paf::wstring(w));
+    }
 }
 
 static void update_background(void) {
@@ -4828,6 +4850,17 @@ static void idle_tick(int active) {
         cset = ca;
         if (s_clock) s_clock->SetColor(1.0f, 1.0f, 1.0f, ca);
         if (s_clock_line) s_clock_line->SetColor(1.0f, 1.0f, 1.0f, 0.25f * ca);
+    }
+    /* charging: the % breathes, 2 s a cycle, between 30% and full (a
+     * smoothstep on a triangle wave: no libm). Set only when it changes. */
+    if (s_battery) {
+        float ba = ca;
+        if (s_bat_pulse) {
+            float p = (float)(now % 2000000ull) * 5e-7f, tri = p < 0.5f ? p * 2.0f : 2.0f - p * 2.0f;
+            ba *= 0.3f + 0.7f * tri * tri * (3.0f - 2.0f * tri);
+        }
+        static float bset = -1.0f;
+        if (ba - bset > 0.01f || bset - ba > 0.01f || (ba != bset && (ba == ca || ba == 0.0f))) bset = ba, s_battery->SetColor(1.0f, 1.0f, 1.0f, ba);
     }
     if (!active) a = 1.0f; /* away: back at once */
     else if (s_idle) a -= dt / 1.0f; /* 1 s out */
@@ -7288,6 +7321,8 @@ static void open_page(void) {
      * screen x 944; the band spans screen y 38..66 */
     s_clock = (ui::Text *)s_page->FindChild("xmb_clock");
     if (s_clock) s_clock->SetPos(944.0f - 140.0f - 480.0f, 272.0f - 52.0f, 0.0f);
+    s_battery = (ui::Text *)s_page->FindChild("xmb_battery");
+    xs_log("clock: battery text %s", s_battery ? "found (pulses while charging)" : "missing (old rco?): % stays in the clock line");
     s_clock_line = s_page->FindChild("xmb_clock_line");
     if (s_clock_line) s_clock_line->SetPos(944.0f - 110.0f - 480.0f, 272.0f - 66.0f, 0.0f), s_clock_line->SetColor(1.0f, 1.0f, 1.0f, 0.25f);
     if (s_dim_plane) s_dim_plane->SetColor(0.0f, 0.0f, 0.0f, 0.0f), s_dim_plane->SetPos(0.0f, 0.0f, 0.0f);
