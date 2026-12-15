@@ -3715,7 +3715,11 @@ static void opt_draw(void) {
     }
     if (s_opt_title) {
         static const wchar_t *const titles[7] = {L"Options", L"Information", L"Move to", L"XMB Settings", L"Hidden apps", L"Move to Folder", L"Colour"};
-        s_opt_title->SetPos(480.0f - 190.0f, 200.0f, 0.0f);
+        /* scaled 1.15 about its centre (340 wide): moved right by the growth so
+         * its left edge lines up with the rows' */
+        s_opt_title->SetPos(480.0f - 190.0f + 340.0f * 0.15f / 2.0f, 200.0f, 0.0f);
+        static int title_logged;
+        if (!title_logged++) xs_log("options panel: title aligned with the rows (+%d px)", (int)(340.0f * 0.15f / 2.0f + 0.5f));
         s_opt_title->SetColor(1.0f, 1.0f, 1.0f, a); /* header: pure white, a little larger */
         s_opt_title->SetScale(1.15f, 1.15f, 1.0f);
         if (s_opt_mode == OPT_NAME) {
