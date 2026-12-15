@@ -442,8 +442,7 @@ static void load_theme_icons(void);
 static void cat_hd_update(void);
 static void glow_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
-static int s_hints_off; /* user: no button hint line (bottom right) */
-#define CFG_ROWS 27 /* + Button hints (26) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
+#define CFG_ROWS 26 /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
 #define ROM_CONSOLES 30 /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
 #define EMU_LEN 24 /* "@mednafen_pce_fast" (Emu4Vita++ core) + NUL */
 /* with ROMs shown, one "<console> emulator" row per console follows */
@@ -1032,14 +1031,14 @@ static int cfg_reset_row(void) { return cfg_rows() - 1; }
 enum { G_THEME, G_CATS, G_DISPLAY, G_SOUND, G_ROMS, NGROUPS };
 static const wchar_t *const k_grp_name[NGROUPS] = {L"Theme", L"Categories", L"Display", L"Sound", L"ROMs & Emulators"};
 static int cfg_group_rows(int g, short *out) {
-    static const signed char rows[NGROUPS][10] = {
+    static const signed char rows[NGROUPS][8] = {
         {1, 20, -1},          /* Wave colour, Icons (Wave on/off removed: user, test10, it never worked) */
         {0, 14, 2, 16, -1},   /* Start in, Arrange, Show / Hide, Custom categories */
-        {10, 19, 26, 12, 13, 23, 24, 22, 21, -1}, /* Sort, Game info line, Button hints, Battery, Idle dim, X button, Icon style, OLED care, Debug log */
+        {10, 19, 12, 13, 23, 24, 22, 21}, /* Sort, Game info line, Battery, Idle dim, X button, Icon style, OLED care, Debug log */
         {9, 11, -1},          /* Sounds, Volume */
         {15, -1}};            /* ROMs, then one emulator row per console */
     int n = 0;
-    for (int i = 0; i < 10 && rows[g][i] >= 0; i++) out[n++] = (short)rows[g][i];
+    for (int i = 0; i < 8 && rows[g][i] >= 0; i++) out[n++] = (short)rows[g][i];
     if (g == G_ROMS && s_roms_on) {
         int any = 0;
         for (int c = 0; c < ROM_CONSOLES; c++) any |= s_rom_seen[c] > 0;
@@ -3195,7 +3194,6 @@ static void save_settings_now(void) {
         b[n++] = 10;
     }
     if (s_sub_off) n += sceClibSnprintf(b + n, sizeof b - n, "subline 0\n");
-    if (s_hints_off) n += sceClibSnprintf(b + n, sizeof b - n, "hints 0\n");
     if (s_oled) n += sceClibSnprintf(b + n, sizeof b - n, "oled 1\n");
     if (s_la_skip) n += sceClibSnprintf(b + n, sizeof b - n, "laskip 1\n");
     if (!s_icon_card) n += sceClibSnprintf(b + n, sizeof b - n, "iconvita 1\n");
@@ -3235,7 +3233,6 @@ static void load_settings(void) {
         if (sceClibStrncmp(l, "idle ", 5) == 0 && l[5] >= '0' && l[5] <= '4') s_idle_opt = l[5] - '0';
         if (sceClibStrncmp(l, "roms ", 5) == 0) s_roms_on = l[5] == '1';
         if (sceClibStrncmp(l, "subline 0", 9) == 0) s_sub_off = 1;
-        if (sceClibStrncmp(l, "hints 0", 7) == 0) s_hints_off = 1;
         if (sceClibStrncmp(l, "oled 1", 6) == 0) s_oled = 1;
         if (sceClibStrncmp(l, "laskip 1", 8) == 0) s_la_skip = 1;
         if (sceClibStrncmp(l, "iconvita 1", 10) == 0) s_icon_card = 0;
@@ -3461,11 +3458,6 @@ static void cfg_line(int r, wchar_t *line) {
     }
     if (r == 25) {
         w_copy(line, 64, L"Notifications & Downloads");
-        return;
-    }
-    if (r == 26) {
-        w_copy(line, 64, L"Button hints:  ");
-        w_cat_ascii(line, 64, s_hints_off ? "Hidden" : "Shown");
         return;
     }
     if (r >= CFG_ROWS) {
@@ -4022,7 +4014,7 @@ static void wave_preview(void) {
 static void reset_all_settings(void) {
     int roms = s_roms_on;
     s_start_cat = -1, s_sort_az = 0, s_vol_level = 2, s_bat_on = 1, s_idle_opt = 1, s_roms_on = 0, s_sfx_on = 1;
-    s_sub_off = 0, s_hints_off = 0, s_wave_preset = 1, s_log_verbose = 0, s_oled = 0, s_la_skip = 0;
+    s_sub_off = 0, s_wave_preset = 1, s_log_verbose = 0, s_oled = 0, s_la_skip = 0;
     if (!s_icon_card) s_icon_card = 1, icons_restyle();
     if (s_icon_set) s_icon_set = 0, s_icon_restart = 1;
     wave_set_ribbon_off(0);
@@ -4049,13 +4041,6 @@ static void notif_open(const char *why);
 static void cfg_activate(int r) {
     if (r == 25) { /* Notifications & Downloads: Sony's status bar back, its panel a tap away; O returns */
         notif_open("XMB Settings > Notifications & Downloads");
-        return;
-    }
-    if (r == 26) {
-        s_hints_off = !s_hints_off;
-        save_settings();
-        s_cfg_dirty = 1;
-        xs_log("settings: button hints %s", s_hints_off ? "hidden" : "shown");
         return;
     }
     if (r >= CFG_GROUP0) { /* a group: its list, in place */
@@ -4880,67 +4865,6 @@ static uint64_t s_bounce_t;
 static uint64_t s_last_input;
 static int s_idle, s_idle_swallow;
 static ui::Widget *s_root;
-/* Button hints (bottom right): what the buttons do here, shown when the
- * context changes (list, folder, a panel) or on coming home, then gone after
- * 4 s. Glyph planes (rco: the system fonts don't have the symbols in text)
- * and two labels; widths are fixed per label (no text measuring). XMB
- * Settings > Display > Button hints turns them off. */
-static ui::Widget *s_hint_glyph[3]; /* triangle, circle, cross */
-static ui::Text *s_hint_text[2];
-enum { HG_TRI, HG_CIRCLE, HG_CROSS };
-static void hints_tick(int active) {
-    if (!s_hint_text[0] || !s_hint_text[1]) return;
-    static int key = -1, n_shown;
-    static uint64_t t0;
-    static float set = -1.0f;
-    int k = !active || s_notif ? -1 : s_opt_open ? 100 + s_opt_mode : s_open_folder || s_cfg_group >= 0 ? 2 : 1;
-    uint64_t now = now_us();
-    if (k != key) {
-        key = k, t0 = now;
-        if (k >= 0) {
-            int back = s_btn_back == SCE_CTRL_CIRCLE ? HG_CIRCLE : HG_CROSS, ok = back == HG_CIRCLE ? HG_CROSS : HG_CIRCLE;
-            int g[2] = {-1, -1};
-            const wchar_t *l[2] = {L"", L""};
-            float w[2] = {0.0f, 0.0f};
-            if (k >= 100) g[0] = ok, l[0] = L"Select", w[0] = 46.0f, g[1] = back, l[1] = L"Back", w[1] = 34.0f;
-            else if (k == 2) g[0] = HG_TRI, l[0] = L"Options", w[0] = 56.0f, g[1] = back, l[1] = L"Back", w[1] = 34.0f;
-            else g[0] = HG_TRI, l[0] = L"Options", w[0] = 56.0f;
-            /* right-aligned block: [glyph 24][6][label][18][glyph][6][label], ends at x 936 */
-            float total = 0.0f;
-            for (int i = 0; i < 2; i++)
-                if (g[i] >= 0) total += (i ? 18.0f : 0.0f) + 30.0f + w[i];
-            float x = 936.0f - total, y = 272.0f - 522.0f;
-            for (int i = 0; i < 3; i++)
-                if (s_hint_glyph[i]) s_hint_glyph[i]->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
-            for (int i = 0; i < 2; i++) {
-                s_hint_text[i]->SetString(paf::wstring(l[i]));
-                if (g[i] < 0) continue;
-                if (s_hint_glyph[g[i]]) s_hint_glyph[g[i]]->SetPos(snapf(x + 12.0f - 480.0f), y, 0.0f);
-                s_hint_text[i]->SetPos(snapf(x + 30.0f + 60.0f - 480.0f), y, 0.0f);
-                x += 30.0f + w[i] + 18.0f;
-            }
-            if (n_shown++ < 3) xs_log("hints: shown for %s (%s), 4 s", k >= 100 ? "a panel" : k == 2 ? "a folder" : "the list", s_hints_off ? "off in XMB Settings" : "on");
-        }
-        set = -1.0f;
-    }
-    /* 0.2 s in, 4 s held, 0.6 s out */
-    float e = (float)(now - t0) * 1e-6f, a;
-    if (k < 0 || s_hints_off) a = 0.0f;
-    else if (e < 0.2f) a = e / 0.2f;
-    else if (e < 4.2f) a = 1.0f;
-    else if (e < 4.8f) a = 1.0f - (e - 4.2f) / 0.6f;
-    else a = 0.0f;
-    a *= 0.9f;
-    if (a == set) return;
-    set = a;
-    for (int i = 0; i < 2; i++) s_hint_text[i]->SetColor(1.0f, 1.0f, 1.0f, a);
-    int back = s_btn_back == SCE_CTRL_CIRCLE ? HG_CIRCLE : HG_CROSS;
-    for (int i = 0; i < 3; i++) {
-        if (!s_hint_glyph[i]) continue;
-        int used = key >= 100 ? i != HG_TRI : key == 2 ? i == HG_TRI || i == back : i == HG_TRI;
-        s_hint_glyph[i]->SetColor(1.0f, 1.0f, 1.0f, used ? a : 0.0f);
-    }
-}
 static void idle_tick(int active) {
     static float a = 1.0f, set = -1.0f;
     static uint64_t t;
@@ -6252,7 +6176,6 @@ static void frame(void *arg) {
         if (armed && s_intro_fading) handle_input(); /* nothing pressed on an XMB not yet seen */
     }
     idle_tick(vis && armed && !s_launch_frames);
-    hints_tick(vis && armed && !s_launch_frames);
     /* While the XMB has the buttons, SceShell's status bar is off for
      * input (as the hidden bubbles are): the D-pad selected the
      * notification corner under the XMB. */
@@ -7455,16 +7378,6 @@ static void open_page(void) {
         if (s_opt_div[k]) s_opt_div[k]->SetColor(1.0f, 1.0f, 1.0f, 0.0f), divs_found++;
     }
     xs_log("options panel: %d dividers, selection glow in the colourway's hue", divs_found);
-    {
-        static const char *const gid[3] = {"xmb_hint_triangle", "xmb_hint_circle", "xmb_hint_cross"};
-        for (int i = 0; i < 3; i++)
-            if ((s_hint_glyph[i] = s_page->FindChild(gid[i]))) s_hint_glyph[i]->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
-        s_hint_text[0] = (ui::Text *)s_page->FindChild("xmb_hint_text_0");
-        s_hint_text[1] = (ui::Text *)s_page->FindChild("xmb_hint_text_1");
-        for (int i = 0; i < 2; i++)
-            if (s_hint_text[i]) s_hint_text[i]->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
-        xs_log("hints: %s", s_hint_text[0] && s_hint_glyph[0] ? "found (bottom right, 4 s per context)" : "missing (old rco?)");
-    }
     s_opt_glow = s_page->FindChild("xmb_opt_glow");
     if (s_opt_glow) s_opt_glow->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
     xs_log("row glow %s", s_opt_glow ? "found" : "missing (old rco?)");
