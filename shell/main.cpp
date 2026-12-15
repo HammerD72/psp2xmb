@@ -2541,7 +2541,11 @@ static void load_state(void) {
     if (*b == ' ') b++;
     int it = parse_int(&b);
     /* folders and their apps (lines after the first) */
-    sce_paf_memset(s_folder_id, 0, sizeof s_folder_id);
+    /* s_folder_id is a pointer (s_app_cap entries): sizeof gave 4 bytes, so
+     * after a rescan every other app kept the folder of whoever sat at its
+     * index before (issue #12: Camera in a games folder after a VPK install) */
+    if (s_folder_id) sce_paf_memset(s_folder_id, 0, s_app_cap);
+    xs_log("apps: folder table cleared (%d entries) before loading folders", s_app_cap);
     sce_paf_memset(s_folder_name, 0, sizeof s_folder_name);
     for (const char *l = b; *l;) {
         const char *e = l;
