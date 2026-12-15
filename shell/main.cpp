@@ -2914,30 +2914,33 @@ static void wave_clock_tick(int month, int day, int hour, int minute);
 static ui::Widget *s_clock_line;
 /* battery %: its own text (rco xmb_battery, left-aligned) after the time.
  * BAT_ROOM px are kept for "100%"; the date/time ends that much further left
- * while the % is shown. Charging: a steady white bolt (rco xmb_bat_bolt) left
- * of the %, BOLT_ROOM px more (user: a bolt, no pulsing). */
+ * while the % is shown. Charging: a steady white bolt (rco xmb_bat_bolt) just
+ * right of the %, in the space before the screen edge; nothing moves (user). */
 static ui::Text *s_battery;
 static ui::Widget *s_bat_bolt;
-static int s_bat_room, s_bat_chg; /* % shown (room kept), charging (bolt shown) */
+static int s_bat_room, s_bat_chg, s_bat_digits; /* % shown (room kept), charging (bolt shown), digits in the % */
 #define BAT_ROOM 52
-#define BOLT_ROOM 14
 /* OLED care: the clock band (text + line) steps around an 8-step loop, one
  * step a minute, at most 3 px each way, so its glyph edges never sit on
  * the same pixels for hours. Off: the base place (text ends at screen x 944). */
 static void clock_place(int minute_of_day) {
     static const signed char k_drift[8][2] = {{0, 0}, {2, 1}, {3, 0}, {2, -1}, {0, -2}, {-2, -1}, {-3, 0}, {-2, 1}};
-    static int placed = -2;
+    static int placed = -1000; /* nothing placed yet (-2 matched "no drift, % shown": the % stayed mid-screen) */
     int i = s_oled ? minute_of_day & 7 : -1;
     int chg = s_bat_room && s_bat_chg && s_bat_bolt;
-    if (i * 4 + s_bat_room * 2 + chg == placed) return;
+    int key = (((i + 1) * 2 + s_bat_room) * 2 + chg) * 4 + (s_bat_digits & 3);
+    if (key == placed) return;
     if (s_oled && placed < 0) xs_log("oled: clock drift on, step %d", i);
-    placed = i * 4 + s_bat_room * 2 + chg;
+    if (placed == -1000) xs_log("clock: placed, battery %% at x %d", (int)(944.0f - (float)BAT_ROOM + 6.0f));
+    placed = key;
     float dx = i >= 0 ? (float)k_drift[i][0] : 0.0f, dy = i >= 0 ? (float)k_drift[i][1] : 0.0f;
-    float room = s_bat_room ? (float)BAT_ROOM + (chg ? (float)BOLT_ROOM : 0.0f) : 0.0f;
+    float room = s_bat_room ? (float)BAT_ROOM : 0.0f;
     if (s_clock) s_clock->SetPos(944.0f - 140.0f - 480.0f - room + dx, 272.0f - 52.0f + dy, 0.0f);
     if (s_battery) s_battery->SetPos(944.0f - (float)BAT_ROOM + 6.0f + 30.0f - 480.0f + dx, 272.0f - 52.0f + dy, 0.0f);
-    /* bolt: 10 px wide, its right edge 2 px before the %, a pixel low (sits on the digits' line) */
-    if (s_bat_bolt) s_bat_bolt->SetPos(944.0f - (float)BAT_ROOM + 6.0f - 2.0f - 5.0f - 480.0f + dx, 272.0f - 52.0f - 1.0f + dy, 0.0f);
+    /* bolt: 10 px wide, 4 px after the %'s ink (16 pt: digits 10.5 px each,
+     * "%" 14.8 px of ink), raised 3 px to sit on the "%"'s middle */
+    float tw = (float)s_bat_digits * 10.5f + 14.8f;
+    if (s_bat_bolt) s_bat_bolt->SetPos(944.0f - (float)BAT_ROOM + 6.0f + tw + 4.0f + 5.0f - 480.0f + dx, 272.0f - 52.0f + 3.0f + dy, 0.0f);
     if (s_clock_line) s_clock_line->SetPos(944.0f - 110.0f - 480.0f + dx, 272.0f - 66.0f + dy, 0.0f);
 }
 static void update_clock(void) {
@@ -2966,6 +2969,7 @@ static void update_clock(void) {
     if (chg != chg_logged) chg_logged = chg, xs_log("clock: battery %d%%, %s", bat, chg ? "charging: bolt shown (steady)" : "not charging: no bolt");
     shown = key;
     s_bat_chg = chg && s_battery;
+    s_bat_digits = bat >= 100 ? 3 : bat >= 10 ? 2 : 1;
     s_bat_room = bat >= 0 && s_battery;
     wave_clock_tick(dt.month, dt.day, dt.hour, dt.minute);
     clock_place(dt.hour * 60 + dt.minute);
