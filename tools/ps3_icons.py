@@ -31,7 +31,7 @@ CATS = {  # user: Settings category = wrench, the Settings app = toolbox
     "network": 7, "utilities": 29, "emulators": 28,
 }
 FOLDERS = {"folder": 63, "folder_game": 64, "folder_emu": 67}  # user: Games / Emulators folders
-GLOWS = ("focus_glow", "row_glow")  # 64x64 16 KB -> 4 KB, 64x16 4 KB -> 1 KB
+GLOWS = ("focus_glow",)  # 64x64 16 KB -> 4 KB; row_glow is a PNG in the rco now (tools/make_rowglow.py: DXT5 looked blocky)
 XMBSET = 24  # the XMB Settings row
 SYS = {  # Sony apps (shell/main.cpp k_sys_ps3), user's picks
     "store": 1, "settings": 2, "photos": 3, "music": 4, "videos": 5, "browser": 7,

@@ -13,6 +13,14 @@
 #include <taihen.h>
 #include <stdint.h>
 
+/* version: set once in shell/CMakeLists.txt (project VERSION) and passed in as
+ * PSP2XMB_VERSION ("x.y.z") plus _MAJOR/_MINOR/_PATCH; _NUM compares as an integer */
+#ifndef PSP2XMB_VERSION
+#error "PSP2XMB_VERSION comes from shell/CMakeLists.txt: build with CMake"
+#endif
+#define PSP2XMB_VERSION_NUM (PSP2XMB_VERSION_MAJOR * 10000 + PSP2XMB_VERSION_MINOR * 100 + PSP2XMB_VERSION_PATCH)
+
+
 #define RCO_PATH "ur0:data/psp2xmb/psp2xmb.rco"
 #define GUARD_PATH "ux0:data/psp2xmb.boot"
 #define CRASH_PATH "ux0:data/psp2xmb.crash.txt"
@@ -83,7 +91,7 @@ int module_start(SceSize args, const void *argp) {
     (void)args;
     (void)argp;
     xs_log_new_session();
-    xs_log("######## psp2xmb 0.2.3 start ########");
+    xs_log("######## psp2xmb " PSP2XMB_VERSION " start ########");
     SceUID g = sceIoOpen(GUARD_PATH, SCE_O_RDONLY, 0);
     if (g >= 0) {
         sceIoClose(g);

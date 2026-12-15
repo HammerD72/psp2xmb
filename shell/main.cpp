@@ -665,6 +665,21 @@ static void scan_dir(const char *base, int system, Scratch &sfo, int limit) {
         s_sfo_version = a->version;
         int got = sfo_title(path, a->title, 64, a->stitle, sfo);
         s_sfo_version = NULL;
+        if (!system) { /* an installed update: its param.sfo has the version that runs (issue #10) */
+            sceClibSnprintf(path, sizeof path, "ux0:patch/%s/sce_sys/param.sfo", a->id);
+            SceIoStat st;
+            if (sceIoGetstat(path, &st) >= 0) {
+                char base_ver[8];
+                sceClibMemcpy(base_ver, a->version, sizeof base_ver);
+                wchar_t ptitle[64];
+                s_sfo_version = a->version;
+                sfo_title(path, ptitle, 64, NULL, sfo);
+                s_sfo_version = NULL;
+                if (!a->version[0]) sceClibMemcpy(a->version, base_ver, sizeof base_ver);
+                static int logged;
+                if (logged++ < 3) xs_log("apps: %s version %s from ux0:patch (game %s)", a->id, a->version, base_ver[0] ? base_ver : "-");
+            }
+        }
         if (!got) {
             if (system) continue; /* background services have no title: not apps */
             utf8_to_w(a->id, 9, a->title, 64);
@@ -1290,20 +1305,27 @@ static void icons_boot_check(void);
 #define APPS_CACHE_MAGIC 0x31505841u /* "AXP1" */
 static uint32_t apps_key(void) {
     uint32_t h = 2166136261u;
-    SceUID d = sceIoDopen("ux0:app");
-    if (d < 0) return 0;
-    SceIoDirent e;
-    for (;;) {
-        sce_paf_memset(&e, 0, sizeof e);
-        if (sceIoDread(d, &e) <= 0) break;
-        const uint8_t *k[2] = {(const uint8_t *)e.d_name, (const uint8_t *)&e.d_stat.st_mtime};
-        int kn[2] = {(int)sceClibStrnlen(e.d_name, 256), (int)sizeof e.d_stat.st_mtime};
-        uint32_t x = 2166136261u; /* each entry hashed alone, then summed: the folder order doesn't matter */
-        for (int j = 0; j < 2; j++)
-            for (int i = 0; i < kn[j]; i++) x = (x ^ k[j][i]) * 16777619u;
-        h += x;
+    /* ux0:patch too: a game update changes the version shown (issue #10) */
+    static const char *const dirs[2] = {"ux0:app", "ux0:patch"};
+    for (int di = 0; di < 2; di++) {
+        SceUID d = sceIoDopen(dirs[di]);
+        if (d < 0) {
+            if (!di) return 0;
+            continue; /* no updates installed */
+        }
+        SceIoDirent e;
+        for (;;) {
+            sce_paf_memset(&e, 0, sizeof e);
+            if (sceIoDread(d, &e) <= 0) break;
+            const uint8_t *k[2] = {(const uint8_t *)e.d_name, (const uint8_t *)&e.d_stat.st_mtime};
+            int kn[2] = {(int)sceClibStrnlen(e.d_name, 256), (int)sizeof e.d_stat.st_mtime};
+            uint32_t x = 2166136261u + (uint32_t)di; /* each entry hashed alone, then summed: the folder order doesn't matter */
+            for (int j = 0; j < 2; j++)
+                for (int i = 0; i < kn[j]; i++) x = (x ^ k[j][i]) * 16777619u;
+            h += x;
+        }
+        sceIoDclose(d);
     }
-    sceIoDclose(d);
     return h ? h : 1;
 }
 static int apps_cache_load(uint32_t key) {
@@ -1566,6 +1588,10 @@ static const char *system_uri(const wchar_t *t) {
 #define ITEM_BOX_FOCUS 88.0f /* user: 97 (the PS3 194 at 1080p) felt too big */
 #define ITEM_BOX_UNFOCUS 38.0f /* user: was 41 */
 #define ITEM_TEXT_ACTIVE (34.0f / 30.0f)            /* ITEM_TEXT_ACTIVE_SIZE / ITEM_TEXT_SIZE */
+/* type hierarchy (PS3): titles white, secondary lines (game info, empty
+ * list) at 68%, rows away from the focus 55% (layout_items); sub line 14 pt,
+ * clock 16, category label 18, titles 19 (selected x1.13) */
+#define TXT_SECONDARY 0.68f
 
 static intrusive_ptr<graph::Surface> load_cached(const char *cache_name);
 static int s_gxt_bad, s_gxt_ok; /* paf refused a zero-decode gxt icon (PNGs from then on) / loaded one fine */
@@ -2105,7 +2131,7 @@ static void layout_items(void) {
             if (e && !logged++) xs_log("empty list message shown");
         }
         s_empty->SetPos(snapf(ITEM_TEXT_X + ITEM_W / 2 + xo), snapf(ITEM_SEL_Y), 0.0f);
-        s_empty->SetColor(1.0f, 1.0f, 1.0f, e ? 0.8f : 0.0f);
+        s_empty->SetColor(1.0f, 1.0f, 1.0f, e ? TXT_SECONDARY : 0.0f); /* secondary text */
     }
     for (int k = 0; k < ITEM_SLOTS; k++) {
         ui::Text *t = s_items[k];
@@ -2241,7 +2267,7 @@ static void layout_items(void) {
                 sub_entry = i, sub_gen = s_lists_gen;
             }
             s_sub->SetPos(snapf(ITEM_TEXT_X + ITEM_W / 2 + xo), snapf(y - 26.0f), 0.0f);
-            s_sub->SetColor(0.92f, 0.92f, 0.92f, f * f);
+            s_sub->SetColor(1.0f, 1.0f, 1.0f, TXT_SECONDARY * f * f); /* secondary: quieter than the title */
             sub_set = 1;
         }
         if (s_glow && pos == s_item) { /* follows the selected row; fades out as it scrolls away */
@@ -2541,7 +2567,11 @@ static void load_state(void) {
     if (*b == ' ') b++;
     int it = parse_int(&b);
     /* folders and their apps (lines after the first) */
-    sce_paf_memset(s_folder_id, 0, sizeof s_folder_id);
+    /* s_folder_id is a pointer (s_app_cap entries): sizeof gave 4 bytes, so
+     * after a rescan every other app kept the folder of whoever sat at its
+     * index before (issue #12: Camera in a games folder after a VPK install) */
+    if (s_folder_id) sce_paf_memset(s_folder_id, 0, s_app_cap);
+    xs_log("apps: folder table cleared (%d entries) before loading folders", s_app_cap);
     sce_paf_memset(s_folder_name, 0, sizeof s_folder_name);
     for (const char *l = b; *l;) {
         const char *e = l;
@@ -2821,7 +2851,13 @@ static void layout_bar(void) {
         s_cat[i]->SetScale(scale, scale, 1.0f);
         s_cat[i]->SetColor(1.0f, 1.0f, 1.0f, alpha);
     }
-    if (s_label) s_label->SetPos(snapf(SEL_X), snapf(CAT_LABEL_Y), 0.0f), s_label->SetColor(1.0f, 1.0f, 1.0f, 1.0f - fa);
+    /* user: Game, Network, Utilities and Emulators read a little left of
+     * their icons (the art sits right of centre: Game +1.5 px, Utilities +3) */
+    static const signed char k_label_dx[NCAT_FIXED] = {0, 0, 0, 0, 2, 2, 3, 2};
+    float ldx = s_selected >= 0 && s_selected < NCAT_FIXED ? (float)k_label_dx[s_selected] : 0.0f;
+    if (s_label) s_label->SetPos(snapf(SEL_X + ldx), snapf(CAT_LABEL_Y), 0.0f), s_label->SetColor(1.0f, 1.0f, 1.0f, 1.0f - fa);
+    static int ldx_logged;
+    if (ldx > 0.0f && !ldx_logged++) xs_log("category label: %s nudged %d px right", cat_name(s_selected), (int)ldx);
     /* breadcrumb (user): the folder icon keeps the focused row's size and
      * slides from its row (SEL_X) to screen x 158, on the opened list's
      * focus line, so it lines up with the first item; no "<" */
@@ -2865,6 +2901,7 @@ static void update_dim(void) {
  * (which stays: hiding it would touch launch/Quick Menu ordering). Polled
  * every 2 s, SetString only when the minute changes. */
 extern "C" int scePowerGetBatteryLifePercent(void);
+extern "C" int scePowerIsBatteryCharging(void);
 /* sfx.cpp: PS3 sounds, played by their own thread (never blocks a frame) */
 enum { SFX_CURSOR, SFX_DECIDE, SFX_CANCEL, SFX_OPTION, SFX_CATEGORY, SFX_OK, SFX_NG };
 extern "C" void sfx_play(int id);
@@ -2875,18 +2912,35 @@ static int s_sfx_on = 1;
 static ui::Text *s_clock;
 static void wave_clock_tick(int month, int day, int hour, int minute);
 static ui::Widget *s_clock_line;
+/* battery %: its own text (rco xmb_battery, left-aligned) after the time.
+ * BAT_ROOM px are kept for "100%"; the date/time ends that much further left
+ * while the % is shown. Charging: a steady white bolt (rco xmb_bat_bolt) just
+ * right of the %, in the space before the screen edge; nothing moves (user). */
+static ui::Text *s_battery;
+static ui::Widget *s_bat_bolt;
+static int s_bat_room, s_bat_chg, s_bat_digits; /* % shown (room kept), charging (bolt shown), digits in the % */
+#define BAT_ROOM 52
 /* OLED care: the clock band (text + line) steps around an 8-step loop, one
  * step a minute, at most 3 px each way, so its glyph edges never sit on
  * the same pixels for hours. Off: the base place (text ends at screen x 944). */
 static void clock_place(int minute_of_day) {
     static const signed char k_drift[8][2] = {{0, 0}, {2, 1}, {3, 0}, {2, -1}, {0, -2}, {-2, -1}, {-3, 0}, {-2, 1}};
-    static int placed = -2;
+    static int placed = -1000; /* nothing placed yet (-2 matched "no drift, % shown": the % stayed mid-screen) */
     int i = s_oled ? minute_of_day & 7 : -1;
-    if (i == placed) return;
+    int chg = s_bat_room && s_bat_chg && s_bat_bolt;
+    int key = (((i + 1) * 2 + s_bat_room) * 2 + chg) * 4 + (s_bat_digits & 3);
+    if (key == placed) return;
     if (s_oled && placed < 0) xs_log("oled: clock drift on, step %d", i);
-    placed = i;
+    if (placed == -1000) xs_log("clock: placed, battery %% at x %d (bolt: faint shadow)", (int)(944.0f - (float)BAT_ROOM + 6.0f));
+    placed = key;
     float dx = i >= 0 ? (float)k_drift[i][0] : 0.0f, dy = i >= 0 ? (float)k_drift[i][1] : 0.0f;
-    if (s_clock) s_clock->SetPos(944.0f - 140.0f - 480.0f + dx, 272.0f - 52.0f + dy, 0.0f);
+    float room = s_bat_room ? (float)BAT_ROOM : 0.0f;
+    if (s_clock) s_clock->SetPos(944.0f - 140.0f - 480.0f - room + dx, 272.0f - 52.0f + dy, 0.0f);
+    if (s_battery) s_battery->SetPos(944.0f - (float)BAT_ROOM + 6.0f + 30.0f - 480.0f + dx, 272.0f - 52.0f + dy, 0.0f);
+    /* bolt: 10 px wide, 4 px after the %'s ink (16 pt: digits 10.5 px each,
+     * "%" 14.8 px of ink), raised 3 px to sit on the "%"'s middle */
+    float tw = (float)s_bat_digits * 10.5f + 14.8f;
+    if (s_bat_bolt) s_bat_bolt->SetPos(944.0f - (float)BAT_ROOM + 6.0f + tw + 4.0f + 5.0f - 480.0f + dx, 272.0f - 52.0f + 3.0f + dy, 0.0f);
     if (s_clock_line) s_clock_line->SetPos(944.0f - 110.0f - 480.0f + dx, 272.0f - 66.0f + dy, 0.0f);
 }
 static void update_clock(void) {
@@ -2905,22 +2959,36 @@ static void update_clock(void) {
     int bat = scePowerGetBatteryLifePercent(); /* user-approved ScePower */
     if (bat < 0 || bat > 100) bat = -1;
     if (!s_bat_on) bat = -1;
-    int key = (((dt.month * 32 + dt.day) * 24 + dt.hour) * 60 + dt.minute) * 128 + (bat + 1);
+    /* charging: the bolt shows; plugged in at 100% (full) it doesn't */
+    int chg = bat >= 0 && bat < 100 && scePowerIsBatteryCharging() > 0;
+    int key = ((((dt.month * 32 + dt.day) * 24 + dt.hour) * 60 + dt.minute) * 128 + (bat + 1)) * 2 + chg;
     if (key == shown && !s_clock_force) return;
     s_clock_force = 0;
     if (shown == -1) xs_log("clock: battery %d%%", bat);
+    static int chg_logged = -1;
+    if (chg != chg_logged) chg_logged = chg, xs_log("clock: battery %d%%, %s", bat, chg ? "charging: bolt shown (steady)" : "not charging: no bolt");
     shown = key;
+    s_bat_chg = chg && s_battery;
+    s_bat_digits = bat >= 100 ? 3 : bat >= 10 ? 2 : 1;
+    s_bat_room = bat >= 0 && s_battery;
     wave_clock_tick(dt.month, dt.day, dt.hour, dt.minute);
     clock_place(dt.hour * 60 + dt.minute);
     int h = dt.hour % 12;
     char b[32];
     int n = sceClibSnprintf(b, sizeof b, "%d/%d  %d:%02d %s", dt.month, dt.day, h ? h : 12, dt.minute, dt.hour < 12 ? "AM" : "PM");
-    if (bat >= 0 && n > 0 && n < (int)sizeof b) sceClibSnprintf(b + n, sizeof b - n, "  %d%%", bat);
+    /* an old rco without xmb_battery: the % stays in the clock line (no pulse) */
+    if (bat >= 0 && !s_battery && n > 0 && n < (int)sizeof b) sceClibSnprintf(b + n, sizeof b - n, "  %d%%", bat);
     wchar_t w[32];
     int i = 0;
     for (; b[i] && i < 31; i++) w[i] = (wchar_t)(unsigned char)b[i];
     w[i] = 0;
     s_clock->SetString(paf::wstring(w));
+    if (s_battery) {
+        n = bat >= 0 ? sceClibSnprintf(b, sizeof b, "%d%%", bat) : 0;
+        for (i = 0; i < n && i < 31; i++) w[i] = (wchar_t)(unsigned char)b[i];
+        w[i] = 0;
+        s_battery->SetString(paf::wstring(w));
+    }
 }
 
 static void update_background(void) {
@@ -2974,12 +3042,18 @@ static ui::Text *s_opt_title, *s_opt_rows[OPT_ROWS];
  * only changes its alpha (opt_glow_pulse). */
 static ui::Widget *s_opt_glow;
 static float s_opt_glow_y = -1000.0f; /* < -999: hidden */
+/* the selected row's glow takes the colourway's hue (white on PS3 Black),
+ * set by opt_draw from the panel's tint */
+static float s_opt_tint[3] = {1.0f, 1.0f, 1.0f};
+/* dividers: 0 under the title, 1..9 between the rows */
+#define OPT_DIVS 10
+static ui::Widget *s_opt_div[OPT_DIVS];
 static void opt_glow_pulse(void) {
     if (!s_opt_glow || s_opt_glow_y < -999.0f) return;
-    /* breathing: smoothstep of a triangle wave, 1.6 s period, alpha .16 .. .34 */
+    /* breathing: smoothstep of a triangle wave, 1.6 s period */
     float t = (float)(now_us() % 1600000) / 1600000.0f, tri = t < 0.5f ? t * 2.0f : 2.0f - t * 2.0f;
     float s = tri * tri * (3.0f - 2.0f * tri);
-    s_opt_glow->SetColor(1.0f, 1.0f, 1.0f, 0.16f + 0.18f * s);
+    s_opt_glow->SetColor(s_opt_tint[0], s_opt_tint[1], s_opt_tint[2], 0.08f + 0.10f * s); /* fainter (user): .08 .. .18 */
 }
 static int s_opt_sel, s_opt_app = -1; /* s_opt_open: declared with s_dim */
 
@@ -3336,8 +3410,14 @@ static void rescan_if_installed(void) {
     scan_apps();
     load_state();
     xs_log("apps: rescan held the UI %d ms", (int)((now_us() - rt) / 1000));
+    /* load_state() put the bar on the saved / start category; the cursor
+     * goes back to where it was, so the bar must follow it (issue #15: name
+     * and icon of another category until the next press) */
+    if (sel < 0 || sel >= NCAT || cat_off(sel)) sel = s_selected;
+    xs_log("apps: after the rescan, category %d (bar was at %d)", sel, s_selected);
     s_selected = sel;
     s_item = it < s_list_n[sel] ? it : 0;
+    anim_snap(&s_cat_anim, (float)cat_vpos(sel));
     anim_snap(&s_item_anim, (float)s_item);
     set_label();
     s_cache_done = 0;
@@ -3644,10 +3724,18 @@ static void opt_draw(void) {
             for (int i = 0; i < 3; i++) c[i] = c[i] * 0.9f;
         }
         s_opt_bg->SetColor(c[0], c[1], c[2], a);
+        /* the selection glow: the colourway's hue, kept light (grey -> white) */
+        float m = c[0] > c[1] ? c[0] : c[1];
+        m = m > c[2] ? m : c[2];
+        for (int i = 0; i < 3; i++) s_opt_tint[i] = m > 0.0f ? 0.55f + 0.45f * c[i] / m : 1.0f;
     }
     if (s_opt_title) {
         static const wchar_t *const titles[7] = {L"Options", L"Information", L"Move to", L"XMB Settings", L"Hidden apps", L"Move to Folder", L"Colour"};
-        s_opt_title->SetPos(480.0f - 190.0f, 200.0f, 0.0f);
+        /* scaled 1.15 about its centre (340 wide): moved right by the growth so
+         * its left edge lines up with the rows' */
+        s_opt_title->SetPos(480.0f - 190.0f + 340.0f * 0.15f / 2.0f, 200.0f, 0.0f);
+        static int title_logged;
+        if (!title_logged++) xs_log("options panel: title aligned with the rows (+%d px)", (int)(340.0f * 0.15f / 2.0f + 0.5f));
         s_opt_title->SetColor(1.0f, 1.0f, 1.0f, a); /* header: pure white, a little larger */
         s_opt_title->SetScale(1.15f, 1.15f, 1.0f);
         if (s_opt_mode == OPT_NAME) {
@@ -3707,8 +3795,18 @@ static void opt_draw(void) {
         int sel = s_opt_mode != OPT_INFO && r == s_opt_sel;
         float rx = 480.0f - 190.0f + (s_opt_mode == OPT_WAVE || s_opt_mode == OPT_WAVE_EDIT ? 44.0f : 0.0f), ry = 140.0f - k * 40.0f;
         t->SetPos(rx, ry, 0.0f); /* fixed X: no shift on focus */
-        t->SetColor(1.0f, 1.0f, 1.0f, s_opt_mode == OPT_INFO ? (r == 0 ? 1.0f : 0.8f) : sel ? 1.0f : 0.65f);
+        t->SetColor(1.0f, 1.0f, 1.0f, s_opt_mode == OPT_INFO ? (r == 0 ? 1.0f : 0.8f) : sel ? 1.0f : TXT_SECONDARY);
         if (sel) glow_y = ry, glow_x = rx;
+    }
+    /* dividers: a line under the title, hairlines between the rows shown (not
+     * in the Colour / wave editor panels: swatches and sliders there) */
+    int divs = s_opt_mode != OPT_WAVE && s_opt_mode != OPT_WAVE_EDIT && s_opt_mode != OPT_WAVE_RGB;
+    int rows_shown = n - s_opt_top < shown ? n - s_opt_top : shown;
+    for (int k = 0; k < OPT_DIVS; k++) {
+        if (!s_opt_div[k]) continue;
+        float da = !s_opt_open ? 0.0f : k == 0 ? 0.30f : divs && k < rows_shown ? 0.08f : 0.0f;
+        s_opt_div[k]->SetPos(480.0f - 190.0f, k == 0 ? 170.0f : 140.0f - (k - 1) * 40.0f - 20.0f, 0.0f);
+        s_opt_div[k]->SetColor(1.0f, 1.0f, 1.0f, da);
     }
     s_opt_glow_y = s_opt_open ? glow_y : -1000.0f;
     if (s_opt_glow) {
@@ -4670,9 +4768,18 @@ static void touch_input(void) {
     int x = on ? td.report[0].x / 2 : 0, y = on ? td.report[0].y / 2 : 0; /* panel 1920x1088 -> screen */
     uint64_t now = now_us();
     if (on && !down) {
+        /* the clock block (date, time, line: x 664..944, y 32..80) and the
+         * status bar above it open Sony's notifications (issue #5: the old
+         * 200x32 corner took a few taps) */
+        if (x >= 640 && y < 88) {
+            down = 2;
+            static int logged_tap;
+            if (!logged_tap) logged_tap = 1, xs_log("notifications: tap at %d,%d in the clock area (x >= 640, y < 88)", x, y);
+            notif_open("tap on the clock / top-right corner");
+            return;
+        }
         if (y < 32) { /* the status bar's edge: not ours */
             down = 2;
-            if (x >= 760) notif_open("tap in the top-right corner"); /* Sony's notification circle */
             return;
         }
         down = 1, sx = x, sy = ly = y, axis = 0, applied = 0, start_item = s_item, t0 = tl = now, vy = 0.0f;
@@ -4787,6 +4894,16 @@ static void idle_tick(int active) {
         cset = ca;
         if (s_clock) s_clock->SetColor(1.0f, 1.0f, 1.0f, ca);
         if (s_clock_line) s_clock_line->SetColor(1.0f, 1.0f, 1.0f, 0.25f * ca);
+    }
+    /* the % and the charging bolt follow the clock's fade; set only on a change */
+    {
+        static float bset = -1.0f;
+        static int chg_set = -1;
+        if (ca != bset || s_bat_chg != chg_set) {
+            bset = ca, chg_set = s_bat_chg;
+            if (s_battery) s_battery->SetColor(1.0f, 1.0f, 1.0f, ca);
+            if (s_bat_bolt) s_bat_bolt->SetColor(1.0f, 1.0f, 1.0f, s_bat_chg ? ca : 0.0f);
+        }
     }
     if (!active) a = 1.0f; /* away: back at once */
     else if (s_idle) a -= dt / 1.0f; /* 1 s out */
@@ -5085,6 +5202,44 @@ static void sb_dump(ui::Widget *w, int depth, int *lines) {
     xs_log("sb %*s%08X kids %d", depth * 2, "", (unsigned)w->GetName().GetIDHash(), n);
     (*lines)++;
     for (int i = 0; i < n; i++) sb_dump(w->GetChild(i), depth + 1, lines);
+}
+
+/* Download probe (debug log only): which status bar widgets show while a
+ * download runs. Every 2 s a signature of the bar's visible widgets (name,
+ * child count); when it changes, the whole bar is logged with type, size and
+ * hidden flags. At most 12 dumps a boot. Read-only. */
+static uint32_t sb_sig(ui::Widget *w, int depth) {
+    if (!w || depth > 8) return 0;
+    uint32_t h = (unsigned)w->GetName().GetIDHash() * 2654435761u + (w->IsVisible() ? 0x9E37u : 0x51u);
+    int n = w->GetChildrenNum();
+    h ^= (uint32_t)n * 40503u;
+    for (int i = 0; i < n; i++) h = (h << 5 | h >> 27) ^ sb_sig(w->GetChild(i), depth + 1);
+    return h;
+}
+static void sb_dump_full(ui::Widget *w, int depth, int *lines) {
+    if (!w || depth > 8 || *lines >= 90) return;
+    int n = w->GetChildrenNum();
+    const char *ty = w->GetTypeName();
+    const float *sz = (const float *)w->GetSize(0);
+    xs_log("dl %*s%08X %s %dx%d kids %d%s", depth * 2, "", (unsigned)w->GetName().GetIDHash(), ty ? ty : "?", sz ? (int)sz[0] : -1,
+           sz ? (int)sz[1] : -1, n, w->IsVisible() ? "" : " (hidden)");
+    (*lines)++;
+    for (int i = 0; i < n; i++) sb_dump_full(w->GetChild(i), depth + 1, lines);
+}
+static void download_probe(void) {
+    static uint64_t next;
+    static uint32_t last;
+    static int dumps;
+    if (!s_log_verbose || !s_statusbar || dumps >= 12) return;
+    uint64_t now = now_us();
+    if (now < next) return;
+    next = now + 2000000;
+    uint32_t s = sb_sig(s_statusbar, 0);
+    if (s == last) return;
+    last = s;
+    int lines = 0;
+    xs_log("dl probe: status bar changed (dump %d of 12)", ++dumps);
+    sb_dump_full(s_statusbar, 0, &lines);
 }
 
 /* user (blue frames): Sony's focus frame was drawn around the hidden bubble
@@ -6095,6 +6250,7 @@ static void frame(void *arg) {
         dumped = 1;
         sb_dump(s_statusbar, 0, &lines);
     }
+    download_probe();
     /* debounced state.txt write: XMB in front and ~1.5 s without a move */
     if (s_state_dirty && s_xmb_front && now_us() - s_state_t > STATE_FLUSH_US) save_state();
     if (s_settings_dirty && now_us() - s_settings_t > STATE_FLUSH_US) save_settings_now();
@@ -6373,6 +6529,7 @@ static intrusive_ptr<graph::Surface> load_cached(const char *cache_name) {
 #define CARD_PX_W 80
 #define CARD_PX_H 45
 static int s_cards_hi;
+static int s_cards_relang, s_cards_relang_n; /* the system language changed since the cards were made (cache/lang.txt) */
 static int s_cards_gate, s_cards_failed;
 static uint8_t *read_whole(const char *path, int *len, int max) { /* + a NUL after the data */
     SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
@@ -6385,12 +6542,112 @@ static uint8_t *read_whole(const char *path, int *len, int max) { /* + a NUL aft
     if (b) b[n] = 0, *len = n;
     return b;
 }
+/* The system language as LiveArea's template.xml writes it (registry
+ * /CONFIG/SYSTEM language = SceSystemParamLang 0-19; codes as Vita3K's LiveArea:
+ * Chinese is "ch" traditional, "zh" simplified). Read once. */
+static const char *la_lang(void) {
+    static const char *const k[20] = {"ja", "en", "fr", "es", "de", "it", "nl", "pt", "ru", "ko",
+                                      "ch", "zh", "fi", "sv", "da", "no", "pl", "pt-br", "en-gb", "tr"};
+    static int v = -2;
+    if (v == -2 && (sceRegMgrGetKeyInt("/CONFIG/SYSTEM", "language", &v) < 0 || v < 0 || v >= 20)) v = 1; /* unknown: English */
+    return k[v];
+}
+/* the text right after the tag at p (p at '<'), into out */
+static void xml_inner(const char *p, const char *end, char *out, int size) {
+    const char *b = p;
+    while (b < end && *b != '>') b++;
+    if (b < end) b++;
+    while (b < end && (*b == ' ' || *b == '\t' || *b == '\r' || *b == '\n')) b++;
+    const char *e = b;
+    while (e < end && *e != '<' && *e != ' ' && *e != '\t' && *e != '\r' && *e != '\n') e++;
+    int n = (int)(e - b);
+    sceClibSnprintf(out, size, "%.*s", n < size ? n : size - 1, b);
+}
+/* user (issue #9): a game with its Start image in several languages showed the
+ * first one (Russian) while the LiveArea showed English. Of the <gate>'s
+ * <startup-image> entries, in order: the one whose <lang> (or <cntry lang>) is
+ * the system language, then its base language (en-gb -> en, pt-br -> pt), one
+ * with no language, the default="on" one, the "en" one, the first. An entry
+ * whose <exclude-lang> is the system language is only taken if nothing else is.
+ * *multi: the template has more than one (its card is made again on a language change) */
+static int gate_pick(const char *x, char *out, int size, int *multi, const char *id) {
+    const char *g = sceClibStrstr(x, "<gate");
+    if (!g) return 0;
+    const char *ge = sceClibStrstr(g, "</gate>");
+    if (!ge) ge = g + sceClibStrnlen(g, 16 * 1024);
+    const char *cur = la_lang();
+    char base[8];
+    sceClibSnprintf(base, sizeof base, "%s", cur);
+    for (int i = 0; base[i]; i++)
+        if (base[i] == '-') base[i] = 0;
+    int best = -9, n = 0;
+    for (const char *s = sceClibStrstr(g, "<startup-image"); s && s < ge && n < 16; s = sceClibStrstr(s + 1, "<startup-image")) {
+        const char *open = s;
+        while (open < ge && *open != '>') open++;
+        if (open >= ge) break;
+        const char *se = sceClibStrstr(open, "</startup-image>");
+        if (!se || se > ge) se = ge;
+        char file[40] = "", lg[8];
+        int def = 0, tagged = 0, excl = 0, m = 0;
+        for (const char *a = s; a < open; a++)
+            if (!sceClibStrncmp(a, "default=\"on\"", 12)) def = 1;
+        for (const char *q = open + 1; q < se;) { /* the file name, the <lang>s, <cntry lang="..">, <exclude-lang> */
+            if (*q == '<') {
+                if (!sceClibStrncmp(q, "<lang>", 6)) {
+                    xml_inner(q, se, lg, sizeof lg), tagged = 1;
+                    int v = !sceClibStrcmp(lg, cur) ? 5 : !sceClibStrcmp(lg, base) ? 4 : !sceClibStrcmp(lg, "en") ? 1 : 0;
+                    if (v > m) m = v;
+                } else if (!sceClibStrncmp(q, "<exclude-lang>", 14)) {
+                    xml_inner(q, se, lg, sizeof lg);
+                    if (!sceClibStrcmp(lg, cur)) excl = 1;
+                } else if (!sceClibStrncmp(q, "<cntry", 6)) {
+                    const char *l = sceClibStrstr(q, "lang=\"");
+                    tagged = 1;
+                    if (l && l < se) {
+                        l += 6;
+                        int k = 0;
+                        while (k < 7 && l[k] && l[k] != '"') lg[k] = l[k], k++;
+                        lg[k] = 0;
+                        int v = !sceClibStrcmp(lg, cur) ? 5 : !sceClibStrcmp(lg, base) ? 4 : 0;
+                        if (v > m) m = v;
+                    }
+                }
+                const char *close = !sceClibStrncmp(q, "<lang>", 6) ? "</lang>" : !sceClibStrncmp(q, "<exclude-lang>", 14) ? "</exclude-lang>" : !sceClibStrncmp(q, "<cntry", 6) ? "</cntry>" : NULL;
+                const char *c = close ? sceClibStrstr(q, close) : NULL;
+                if (c && c < se) q = c; /* past the element's text: it isn't the file name */
+                while (q < se && *q != '>') q++;
+                q++;
+                continue;
+            }
+            if (!file[0] && *q != ' ' && *q != '\t' && *q != '\r' && *q != '\n') { /* text outside the tags: the file */
+                int k = 0;
+                while (q < se && *q != '<' && *q != ' ' && *q != '\t' && *q != '\r' && *q != '\n' && k < (int)sizeof file - 1) file[k++] = *q++;
+                file[k] = 0;
+                continue;
+            }
+            q++;
+        }
+        if (!file[0]) continue;
+        int score = m >= 4 ? m : !tagged ? 3 : def ? 2 : m == 1 ? 1 : 0;
+        if (excl) score = -1;
+        if (score > best) best = score, sceClibSnprintf(out, size, "%s", file); /* ties: the earlier entry */
+        n++;
+    }
+    if (multi) *multi = n > 1;
+    if (best == -9) return 0;
+    if (n > 1) { /* debug log only (no "cards:" prefix) */
+        static const char *const k_why[] = {"excluded but the only one", "the first", "the \"en\" one", "default=\"on\"", "no language", "base language", "system language"};
+        xs_log("livearea logo: %s, %d Start images, system \"%s\": %s (%s)", id, n, cur, out, k_why[best + 1]);
+    }
+    return 1;
+}
 /* the file named by <gate><startup-image> in the app's template.xml (plain in
  * ur0:appmeta for every installed app; retail ux0 copies are encrypted) */
-static int gate_path(int app, char *out, int size) {
+static int gate_path(int app, char *out, int size, int *multi = NULL) {
     static const char *const dirs[3] = {"ur0:appmeta/%s/livearea/contents/", "ux0:app/%s/sce_sys/livearea/contents/", "vs0:app/%s/sce_sys/livearea/contents/"};
-    char dir[64], p[96];
+    char dir[64], p[96], file[40];
     SceIoStat st;
+    if (multi) *multi = 0;
     for (int d = 0; d < 3; d++) {
         if ((d == 1 && s_apps[app].system) || (d == 2 && !s_apps[app].system)) continue;
         sceClibSnprintf(dir, sizeof dir, dirs[d], s_apps[app].id);
@@ -6398,20 +6655,10 @@ static int gate_path(int app, char *out, int size) {
         int n = 0;
         char *x = (char *)read_whole(p, &n, 64 * 1024);
         if (x) {
-            const char *g = sceClibStrstr(x, "<gate");
-            const char *s = g ? sceClibStrstr(g, "<startup-image") : NULL;
-            while (s && *s && *s != '>') s++;
             int found = 0;
-            if (s && *s == '>') {
-                s++;
-                while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
-                const char *e = s;
-                while (*e && *e != '<' && *e != ' ' && *e != '\r' && *e != '\n') e++;
-                int len = (int)(e - s);
-                if (len > 0 && len < 40) {
-                    sceClibSnprintf(out, size, "%s%.*s", dir, len, s);
-                    found = sceIoGetstat(out, &st) >= 0;
-                }
+            if (gate_pick(x, file, sizeof file, multi, s_apps[app].id)) {
+                sceClibSnprintf(out, size, "%s%s", dir, file);
+                found = sceIoGetstat(out, &st) >= 0;
             }
             sce_paf_free(x);
             if (found) return 1;
@@ -6630,7 +6877,13 @@ static int card_convert(int app, int ps1) {
     char hc[96]; /* user (cards blurry at 2x): the selected row's sharp 160x90 copy */
     sceClibSnprintf(hc, sizeof hc, CACHE_DIR "%s_xmb160.png", s_apps[app].id);
     SceIoStat st;
-    if (sceIoGetstat(cache, &st) >= 0 && (ps1 || sceIoGetstat(hc, &st) >= 0)) return 1; /* PS1: the case icon, no card, no sharp copy */
+    if (sceIoGetstat(cache, &st) >= 0 && (ps1 || sceIoGetstat(hc, &st) >= 0)) { /* PS1: the case icon, no card, no sharp copy */
+        char gp[96];
+        int multi = 0;
+        if (!s_cards_relang || ps1 || !gate_path(app, gp, sizeof gp, &multi) || !multi) return 1;
+        sceIoRemove(cache), sceIoRemove(hc); /* issue #9: Start images in several languages, made for another one */
+        if (s_cards_relang_n++ < 12) xs_log("cards: %s has its Start image in several languages, made again for \"%s\"", s_apps[app].id, la_lang());
+    }
     char no[64]; /* test9: OPBA00001 retried on every pass (failed 1 -> 5): an empty marker, tried once */
     sceClibSnprintf(no, sizeof no, CACHE_DIR "%s_nocard", s_apps[app].id);
     if (sceIoGetstat(no, &st) >= 0) return 0;
@@ -6753,7 +7006,7 @@ static void cache_wipe_if_old(void) {
  * layout, then "<TITLEID> <icon failed><card failed>" for each app that failed.
  * Same key at boot: the flags come back from it and the pass is skipped. */
 #define CACHE_DONE CACHE_DIR "done.txt"
-static void cache_done_key(char *k, int n) { sceClibSnprintf(k, n, "%08X %shsp\n", (unsigned)s_apps_key, CACHE_VERSION); } /* h: one pass for the sharp card copies; s: the 128 px Sony icons; p: their PNG copies (test30: pass skipped, no copies, nothing loaded) */
+static void cache_done_key(char *k, int n) { sceClibSnprintf(k, n, "%08X %shsp %s\n", (unsigned)s_apps_key, CACHE_VERSION, la_lang()); } /* h: one pass for the sharp card copies; s: the 128 px Sony icons; p: their PNG copies (test30: pass skipped, no copies, nothing loaded) */
 static int cache_done_load(void) {
     if (!s_apps_key) return 0;
     char k[32];
@@ -6876,6 +7129,13 @@ static int cache_thread(SceSize, void *) {
         return sceKernelExitDeleteThread(0);
     }
     s_cache_skipped = 0;
+    { /* issue #9: cards from Start images in several languages are made again when the language differs */
+        int n = 0;
+        char *l = (char *)read_whole(CACHE_DIR "lang.txt", &n, 16);
+        s_cards_relang = !l || sceClibStrcmp(l, la_lang());
+        if (l) sce_paf_free(l);
+        if (s_cards_relang) xs_log("cards: system language \"%s\", cards made from Start images in several languages are checked", la_lang());
+    }
     char path[64], name[32];
     int made = 0;
     /* icons first (small, needed for the list), then backgrounds */
@@ -6927,6 +7187,7 @@ static int cache_thread(SceSize, void *) {
             sceKernelDelayThread(2000); /* stay out of the UI's way */
         }
     cache_done_save();
+    if (s_cards_relang) write_file(CACHE_DIR "lang.txt", la_lang(), sceClibStrnlen(la_lang(), 8)), s_cards_relang = 0;
     xs_log("stack: cache thread %d of 64 KB free after a full pass", sceKernelGetThreadStackFreeSize(0) >> 10);
     s_cache_done = 1;
     xs_log("cache thread: %d files checked (new icons: %d, circle-cropped)", made, s_icons_kept);
@@ -7111,10 +7372,18 @@ static void open_page(void) {
         s_sl_knob[k] = s_page->FindChild(sid);
     }
     xs_log("wave editor: %d slider bars (saturation) %s", SLIDERS, s_sl_knob[SLIDERS - 1] ? "found" : "missing (old rco?)");
+    int divs_found = 0;
+    for (int k = 0; k < OPT_DIVS; k++) {
+        char id[20];
+        sceClibSnprintf(id, sizeof id, "xmb_opt_div_%d", k);
+        s_opt_div[k] = s_page->FindChild(id);
+        if (s_opt_div[k]) s_opt_div[k]->SetColor(1.0f, 1.0f, 1.0f, 0.0f), divs_found++;
+    }
+    xs_log("options panel: %d dividers, selection glow in the colourway's hue (96x24 PNG, 8-18%%)", divs_found);
     s_opt_glow = s_page->FindChild("xmb_opt_glow");
     if (s_opt_glow) s_opt_glow->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
     xs_log("row glow %s", s_opt_glow ? "found" : "missing (old rco?)");
-    xs_log("text shadow: PS3 25%% grey (rco)");
+    xs_log("text shadow: PS3 25%% grey, clock 5%% (rco); secondary text %d%%", (int)(TXT_SECONDARY * 100.0f + 0.5f));
     xs_log("icon cache: %d slots (%d KB)", ICON_CACHE, ICON_CACHE * 16);
     swatch_draw(); /* hidden now: found after opt_draw, they sat at the centre until the Colour panel */
     xs_log("colour swatches %s", s_swatch[0] && s_swatch_sel ? "found" : "missing (old rco?)");
@@ -7142,6 +7411,10 @@ static void open_page(void) {
      * screen x 944; the band spans screen y 38..66 */
     s_clock = (ui::Text *)s_page->FindChild("xmb_clock");
     if (s_clock) s_clock->SetPos(944.0f - 140.0f - 480.0f, 272.0f - 52.0f, 0.0f);
+    s_battery = (ui::Text *)s_page->FindChild("xmb_battery");
+    s_bat_bolt = s_page->FindChild("xmb_bat_bolt");
+    if (s_bat_bolt) s_bat_bolt->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
+    xs_log("clock: battery text %s, charging bolt %s", s_battery ? "found" : "missing (old rco?): % stays in the clock line", s_bat_bolt ? "found (steady)" : "missing");
     s_clock_line = s_page->FindChild("xmb_clock_line");
     if (s_clock_line) s_clock_line->SetPos(944.0f - 110.0f - 480.0f, 272.0f - 66.0f, 0.0f), s_clock_line->SetColor(1.0f, 1.0f, 1.0f, 0.25f);
     if (s_dim_plane) s_dim_plane->SetColor(0.0f, 0.0f, 0.0f, 0.0f), s_dim_plane->SetPos(0.0f, 0.0f, 0.0f);

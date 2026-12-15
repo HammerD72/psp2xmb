@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- psp2xmb resources. Build: psp2cxml-tool psp2xmb.xml
      paf layout: origin at the screen centre, y up. -->
-<resource version="0.2.3" type="normal" id="psp2xmb_plugin">
+<resource version="0.2.4" type="normal" id="psp2xmb_plugin">
   <pagetable>
     <page id="xmb_page">
       <plane style="xmb_style_clear" id="xmb_root">
@@ -141,6 +141,14 @@
         <text style="xmb_style_clock" id="xmb_clock">
           <layout_hint size="280, 28" />
         </text>
+        <!-- battery %, its own text so it can pulse while charging; left-aligned after the time -->
+        <!-- charging: a small white bolt left of the battery % (steady); code places it -->
+        <plane style="xmb_style_icon" texture="tex_bolt" id="xmb_bat_bolt">
+          <layout_hint size="10, 15" />
+        </plane>
+        <text style="xmb_style_battery" id="xmb_battery">
+          <layout_hint size="60, 28" />
+        </text>
         <plane style="xmb_style_icon" id="xmb_clock_line">
           <layout_hint size="220, 1" />
         </plane>
@@ -149,6 +157,37 @@
              (380 px panel + 40 px of shadow on its left) -->
         <plane style="xmb_style_icon" texture="tex_opt_panel" id="xmb_opt_bg">
           <layout_hint size="420, 544" />
+        </plane>
+        <!-- panel dividers: 0 under the title, 1-9 between the rows (plain planes, no texture) -->
+        <plane style="xmb_style_icon" id="xmb_opt_div_0">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_1">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_2">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_3">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_4">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_5">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_6">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_7">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_8">
+          <layout_hint size="330, 1" />
+        </plane>
+        <plane style="xmb_style_icon" id="xmb_opt_div_9">
+          <layout_hint size="330, 1" />
         </plane>
         <plane style="xmb_style_icon" texture="tex_row_glow" id="xmb_opt_glow">
           <layout_hint size="360, 44" />
@@ -327,10 +366,13 @@
       <textobj font_size="18" color="1, 1, 1, 1" align_x="1" align_y="1" text_align="1" word_wrap="0" shadow="12" shadow_color="0.25, 0.25, 0.25, 1" id="xmb_label_obj" />
     </style_text>
     <style_text textobj="xmb_clock_obj" id="xmb_style_clock">
-      <textobj font_size="16" color="1, 1, 1, 0.9" align_x="2" align_y="1" text_align="2" word_wrap="0" shadow="12" shadow_color="0.25, 0.25, 0.25, 1" id="xmb_clock_obj" />
+      <textobj font_size="16" color="1, 1, 1, 0.9" align_x="2" align_y="1" text_align="2" word_wrap="0" shadow="12" shadow_color="0.05, 0.05, 0.05, 1" id="xmb_clock_obj" />
+    </style_text>
+    <style_text textobj="xmb_battery_obj" id="xmb_style_battery">
+      <textobj font_size="16" color="1, 1, 1, 0.9" align_x="0" align_y="1" text_align="0" word_wrap="0" shadow="12" shadow_color="0.05, 0.05, 0.05, 1" id="xmb_battery_obj" />
     </style_text>
     <style_text textobj="xmb_sub_obj" id="xmb_style_sub">
-      <textobj font_size="15" color="1, 1, 1, 1" align_x="0" align_y="1" text_align="0" word_wrap="0" shadow="12" shadow_color="0.25, 0.25, 0.25, 1" id="xmb_sub_obj" />
+      <textobj font_size="14" color="1, 1, 1, 1" align_x="0" align_y="1" text_align="0" word_wrap="0" shadow="12" shadow_color="0.25, 0.25, 0.25, 1" id="xmb_sub_obj" />
     </style_text>
     <style_text textobj="xmb_item_obj" id="xmb_style_item">
       <textobj font_size="19" color="1, 1, 1, 1" align_x="0" align_y="1" text_align="0" word_wrap="0" shadow="12" shadow_color="0.25, 0.25, 0.25, 1" id="xmb_item_obj" />
@@ -353,7 +395,8 @@
     <texture src="texture/swatch_sel.png" type="texture/png" id="tex_swatch_sel" />
     <texture src="texture/slider.png" type="texture/png" id="tex_slider" />
     <texture src="texture/knob.png" type="texture/png" id="tex_knob" />
-    <texture src="texture/row_glow.gxt" type="texture/gxt" id="tex_row_glow" />
+    <texture src="texture/bolt.png" type="texture/png" id="tex_bolt" />
+    <texture src="texture/row_glow.png" type="texture/png" id="tex_row_glow" />
     <texture src="texture/folder.gxt" type="texture/gxt" id="tex_folder" />
     <texture src="texture/folder_game.gxt" type="texture/gxt" id="tex_folder_game" />
     <texture src="texture/folder_emu.gxt" type="texture/gxt" id="tex_folder_emu" />
