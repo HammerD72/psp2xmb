@@ -1588,6 +1588,10 @@ static const char *system_uri(const wchar_t *t) {
 #define ITEM_BOX_FOCUS 88.0f /* user: 97 (the PS3 194 at 1080p) felt too big */
 #define ITEM_BOX_UNFOCUS 38.0f /* user: was 41 */
 #define ITEM_TEXT_ACTIVE (34.0f / 30.0f)            /* ITEM_TEXT_ACTIVE_SIZE / ITEM_TEXT_SIZE */
+/* type hierarchy (PS3): titles white, secondary lines (game info, empty
+ * list) at 68%, rows away from the focus 55% (layout_items); sub line 14 pt,
+ * clock 16, category label 18, titles 19 (selected x1.13) */
+#define TXT_SECONDARY 0.68f
 
 static intrusive_ptr<graph::Surface> load_cached(const char *cache_name);
 static int s_gxt_bad, s_gxt_ok; /* paf refused a zero-decode gxt icon (PNGs from then on) / loaded one fine */
@@ -2127,7 +2131,7 @@ static void layout_items(void) {
             if (e && !logged++) xs_log("empty list message shown");
         }
         s_empty->SetPos(snapf(ITEM_TEXT_X + ITEM_W / 2 + xo), snapf(ITEM_SEL_Y), 0.0f);
-        s_empty->SetColor(1.0f, 1.0f, 1.0f, e ? 0.8f : 0.0f);
+        s_empty->SetColor(1.0f, 1.0f, 1.0f, e ? TXT_SECONDARY : 0.0f); /* secondary text */
     }
     for (int k = 0; k < ITEM_SLOTS; k++) {
         ui::Text *t = s_items[k];
@@ -2263,7 +2267,7 @@ static void layout_items(void) {
                 sub_entry = i, sub_gen = s_lists_gen;
             }
             s_sub->SetPos(snapf(ITEM_TEXT_X + ITEM_W / 2 + xo), snapf(y - 26.0f), 0.0f);
-            s_sub->SetColor(0.92f, 0.92f, 0.92f, f * f);
+            s_sub->SetColor(1.0f, 1.0f, 1.0f, TXT_SECONDARY * f * f); /* secondary: quieter than the title */
             sub_set = 1;
         }
         if (s_glow && pos == s_item) { /* follows the selected row; fades out as it scrolls away */
@@ -3761,7 +3765,7 @@ static void opt_draw(void) {
         int sel = s_opt_mode != OPT_INFO && r == s_opt_sel;
         float rx = 480.0f - 190.0f + (s_opt_mode == OPT_WAVE || s_opt_mode == OPT_WAVE_EDIT ? 44.0f : 0.0f), ry = 140.0f - k * 40.0f;
         t->SetPos(rx, ry, 0.0f); /* fixed X: no shift on focus */
-        t->SetColor(1.0f, 1.0f, 1.0f, s_opt_mode == OPT_INFO ? (r == 0 ? 1.0f : 0.8f) : sel ? 1.0f : 0.65f);
+        t->SetColor(1.0f, 1.0f, 1.0f, s_opt_mode == OPT_INFO ? (r == 0 ? 1.0f : 0.8f) : sel ? 1.0f : TXT_SECONDARY);
         if (sel) glow_y = ry, glow_x = rx;
     }
     s_opt_glow_y = s_opt_open ? glow_y : -1000.0f;
@@ -7293,7 +7297,7 @@ static void open_page(void) {
     s_opt_glow = s_page->FindChild("xmb_opt_glow");
     if (s_opt_glow) s_opt_glow->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
     xs_log("row glow %s", s_opt_glow ? "found" : "missing (old rco?)");
-    xs_log("text shadow: PS3 25%% grey, clock 5%% (rco)");
+    xs_log("text shadow: PS3 25%% grey, clock 5%% (rco); secondary text %d%%", (int)(TXT_SECONDARY * 100.0f + 0.5f));
     xs_log("icon cache: %d slots (%d KB)", ICON_CACHE, ICON_CACHE * 16);
     swatch_draw(); /* hidden now: found after opt_draw, they sat at the centre until the Colour panel */
     xs_log("colour swatches %s", s_swatch[0] && s_swatch_sel ? "found" : "missing (old rco?)");
