@@ -5276,6 +5276,44 @@ static void sb_dump(ui::Widget *w, int depth, int *lines) {
     for (int i = 0; i < n; i++) sb_dump(w->GetChild(i), depth + 1, lines);
 }
 
+/* Download probe (debug log only): which status bar widgets show while a
+ * download runs. Every 2 s a signature of the bar's visible widgets (name,
+ * child count); when it changes, the whole bar is logged with type, size and
+ * hidden flags. At most 12 dumps a boot. Read-only. */
+static uint32_t sb_sig(ui::Widget *w, int depth) {
+    if (!w || depth > 8) return 0;
+    uint32_t h = (unsigned)w->GetName().GetIDHash() * 2654435761u + (w->IsVisible() ? 0x9E37u : 0x51u);
+    int n = w->GetChildrenNum();
+    h ^= (uint32_t)n * 40503u;
+    for (int i = 0; i < n; i++) h = (h << 5 | h >> 27) ^ sb_sig(w->GetChild(i), depth + 1);
+    return h;
+}
+static void sb_dump_full(ui::Widget *w, int depth, int *lines) {
+    if (!w || depth > 8 || *lines >= 90) return;
+    int n = w->GetChildrenNum();
+    const char *ty = w->GetTypeName();
+    const float *sz = (const float *)w->GetSize(0);
+    xs_log("dl %*s%08X %s %dx%d kids %d%s", depth * 2, "", (unsigned)w->GetName().GetIDHash(), ty ? ty : "?", sz ? (int)sz[0] : -1,
+           sz ? (int)sz[1] : -1, n, w->IsVisible() ? "" : " (hidden)");
+    (*lines)++;
+    for (int i = 0; i < n; i++) sb_dump_full(w->GetChild(i), depth + 1, lines);
+}
+static void download_probe(void) {
+    static uint64_t next;
+    static uint32_t last;
+    static int dumps;
+    if (!s_log_verbose || !s_statusbar || dumps >= 12) return;
+    uint64_t now = now_us();
+    if (now < next) return;
+    next = now + 2000000;
+    uint32_t s = sb_sig(s_statusbar, 0);
+    if (s == last) return;
+    last = s;
+    int lines = 0;
+    xs_log("dl probe: status bar changed (dump %d of 12)", ++dumps);
+    sb_dump_full(s_statusbar, 0, &lines);
+}
+
 /* user (blue frames): Sony's focus frame was drawn around the hidden bubble
  * grid and the LiveArea strip's hidden edge button after the XMB handed the
  * buttons back. Turned on again, focus now goes to visible widgets only: a
@@ -6285,6 +6323,7 @@ static void frame(void *arg) {
         dumped = 1;
         sb_dump(s_statusbar, 0, &lines);
     }
+    download_probe();
     /* debounced state.txt write: XMB in front and ~1.5 s without a move */
     if (s_state_dirty && s_xmb_front && now_us() - s_state_t > STATE_FLUSH_US) save_state();
     if (s_settings_dirty && now_us() - s_settings_t > STATE_FLUSH_US) save_settings_now();
