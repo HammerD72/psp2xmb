@@ -442,7 +442,7 @@ static void load_theme_icons(void);
 static void cat_hd_update(void);
 static void glow_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
-#define CFG_ROWS 26 /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
+#define CFG_ROWS 27 /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
 #define ROM_CONSOLES 30 /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
 #define EMU_LEN 24 /* "@mednafen_pce_fast" (Emu4Vita++ core) + NUL */
 /* with ROMs shown, one "<console> emulator" row per console follows */
@@ -1049,7 +1049,7 @@ static int cfg_group_rows(int g, short *out) {
 static int cfg_top_rows(short *out) {
     static const short top[] = {CFG_GROUP0 + G_THEME, CFG_GROUP0 + G_CATS, CFG_GROUP0 + G_DISPLAY, CFG_GROUP0 + G_SOUND,
                                 17 /* Select button: a row, not a group (user) */, 8 /* Hidden apps */, CFG_GROUP0 + G_ROMS,
-                                25 /* Notifications & Downloads (user) */};
+                                25 /* Notifications & Downloads (user) */, 26 /* About psp2xmb (issue #20) */};
     int n = 0;
     for (unsigned i = 0; i < sizeof top / sizeof top[0]; i++) out[n++] = top[i];
     out[n++] = (short)cfg_reset_row();
@@ -1863,6 +1863,7 @@ static void sub_line(int e, wchar_t *w) {
     char b[48];
     b[0] = 0;
     if (e >= ENTRY_CFG(0)) {
+        if (e == ENTRY_CFG(26)) sceClibSnprintf(b, sizeof b, "github.com/originalflava/psp2xmb");
     } else if (e >= MAX_APPS) {
         int id = e - MAX_APPS, n = 0;
         for (int i = 0; i < s_app_count; i++) n += s_folder_id[i] == id && !s_apps[i].hidden;
@@ -3461,6 +3462,11 @@ static void cfg_line(int r, wchar_t *line) {
         w_copy(line, 64, L"Notifications & Downloads");
         return;
     }
+    if (r == 26) { /* issue #20: the installed version at a glance */
+        w_copy(line, 64, L"About psp2xmb:  ");
+        w_cat_ascii(line, 64, PSP2XMB_VERSION);
+        return;
+    }
     if (r >= CFG_ROWS) {
         emu_line(r - CFG_ROWS, line);
         return;
@@ -4046,6 +4052,10 @@ static void notif_open(const char *why);
 static void cfg_activate(int r) {
     if (r == 25) { /* Notifications & Downloads: Sony's status bar back, its panel a tap away; O returns */
         notif_open("XMB Settings > Notifications & Downloads");
+        return;
+    }
+    if (r == 26) { /* About: nothing to change, the row and its sub line say it all */
+        xs_log("about: psp2xmb %s, github.com/originalflava/psp2xmb", PSP2XMB_VERSION);
         return;
     }
     if (r >= CFG_GROUP0) { /* a group: its list, in place */
