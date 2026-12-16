@@ -4067,11 +4067,11 @@ static void reset_all_settings(void) {
     xs_log("settings: reset to defaults (custom categories, folders, hidden apps kept)");
 }
 
-static void notif_open(const char *why);
+static void notif_open(const char *why, int taps);
 /* X on an in-place XMB Settings row */
 static void cfg_activate(int r) {
     if (r == 25) { /* Notifications & Downloads: Sony's status bar back, its panel a tap away; O returns */
-        notif_open("XMB Settings > Notifications & Downloads");
+        notif_open("XMB Settings > Notifications & Downloads", 2); /* tap 1 opens Sony's panel, tap 2 closes it */
         return;
     }
     if (r == 26) { /* About: nothing to change, the row and its sub line say it all */
@@ -4774,9 +4774,10 @@ static int s_strip_snap;
  * can be used. The same tap reaches the bar: its taps stay on under the XMB,
  * only its focus is off. O brings the XMB back. */
 static int s_notif;
-static void notif_open(const char *why) {
+static int s_notif_taps, s_notif_was_on; /* issue #17: clock-area taps left until the one that closes Sony's panel brings the XMB back */
+static void notif_open(const char *why, int taps) {
     if (s_notif) return;
-    s_notif = 1;
+    s_notif = 1, s_notif_taps = taps, s_notif_was_on = 1;
     if (s_page) s_page->Hide();
     xs_log("notifications: %s: XMB hidden, status bar shown with its taps, O returns", why);
 }
@@ -4805,7 +4806,7 @@ static void touch_input(void) {
             down = 2;
             static int logged_tap;
             if (!logged_tap) logged_tap = 1, xs_log("notifications: tap at %d,%d in the clock area (x >= 640, y < 88)", x, y);
-            notif_open("tap on the clock / top-right corner");
+            notif_open("tap on the clock / top-right corner", 1); /* this tap opened Sony's panel too */
             return;
         }
         if (y < 32) { /* the status bar's edge: not ours */
@@ -5061,6 +5062,15 @@ static void handle_input(void) {
     if (s_launch_frames) return;
     if (s_notif) { /* notifications: the buttons are SceShell's, O brings the XMB back */
         if (pressed & s_btn_back) notif_close("O");
+        /* issue #17: the tap that closes Sony's panel (on the clock / its
+         * circle, as the one that opened it) brings the XMB back too; a finger
+         * still down from the opening tap doesn't count */
+        SceTouchData td;
+        sce_paf_memset(&td, 0, sizeof td);
+        int on = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &td, 1) >= 0 && td.reportNum > 0;
+        if (on && !s_notif_was_on && td.report[0].x / 2 >= 640 && td.report[0].y / 2 < 88 && --s_notif_taps <= 0)
+            notif_close("tap on the clock again");
+        s_notif_was_on = on;
         return;
     }
     /* the stick, once per frame; its new direction counts as a press */
