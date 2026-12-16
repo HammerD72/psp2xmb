@@ -187,6 +187,7 @@ static char s_cat_hidden[NCAT];
 #define UCAT_NAME 21
 static char (*s_ucat_name)[UCAT_NAME];
 static uint8_t s_ucat_icon[UCATS] = {4, 4, 4, 4};
+#define UCAT_PNG NCAT_FIXED /* s_ucat_icon value: its own PNG (issue #18) */
 static int cat_exists(int c) {
     return c >= 0 && c < NCAT && (c < NCAT_FIXED || (s_ucat_name && s_ucat_name[c - NCAT_FIXED][0]));
 }
@@ -3307,7 +3308,7 @@ static void load_settings(void) {
         }
         if (sceClibStrncmp(l, "ucat ", 5) == 0 && l[6] == ' ' && l[8] == ' ') {
             int c = l[5] - '0', ic = l[7] - '0';
-            if (c >= NCAT_FIXED && c < NCAT && ic >= 0 && ic < NCAT_FIXED && ucat_alloc()) {
+            if (c >= NCAT_FIXED && c < NCAT && ic >= 0 && ic <= UCAT_PNG && ucat_alloc()) {
                 int k = 0;
                 for (const char *q = l + 9; q[k] && q[k] != 10 && q[k] != 13 && k < UCAT_NAME - 1; k++) s_ucat_name[c - NCAT_FIXED][k] = q[k];
                 s_ucat_name[c - NCAT_FIXED][k] = 0;
@@ -3383,7 +3384,7 @@ static int opt_count(void) {
     case OPT_MOVE: return move_count();
     case OPT_UCAT: return ucat_count() + (ucat_count() < UCATS);
     case OPT_UCAT_ITEM: return 4;
-    case OPT_UCAT_ICON: return NCAT_FIXED;
+    case OPT_UCAT_ICON: return NCAT_FIXED + 1; /* + Custom PNG (issue #18) */
     case OPT_UCAT_APPS: return ucat_app_count();
     case OPT_SELECT: return s_sel_opts ? s_sel_n + 2 : 0;
     case OPT_RESET: return 2;
@@ -3680,12 +3681,16 @@ static void opt_line(int r, wchar_t *line) {
     case OPT_UCAT_ITEM:
         w_copy(line, 64, L"");
         if (r == 0) w_cat_ascii(line, 64, "Rename");
-        if (r == 1) w_cat_ascii(line, 64, "Icon:  "), w_cat_ascii(line, 64, s_ucat_cur >= NCAT_FIXED ? cat_name(s_ucat_icon[s_ucat_cur - NCAT_FIXED]) : "");
+        if (r == 1) w_cat_ascii(line, 64, "Icon:  "), w_cat_ascii(line, 64, s_ucat_cur < NCAT_FIXED ? "" : s_ucat_icon[s_ucat_cur - NCAT_FIXED] == UCAT_PNG ? "Custom PNG" : cat_name(s_ucat_icon[s_ucat_cur - NCAT_FIXED]));
         if (r == 2) w_cat_ascii(line, 64, "Add / remove apps");
         if (r == 3) w_cat_ascii(line, 64, s_ucat_del && s_opt_sel == 3 ? "Delete: press again (apps go back)" : "Delete");
         break;
-    case OPT_UCAT_ICON: /* the built-in categories whose icon it can borrow */
-        w_copy(line, 64, L""), w_cat_ascii(line, 64, cat_name(r));
+    case OPT_UCAT_ICON: /* the built-in categories whose icon it can borrow, then its own PNG */
+        if (r == UCAT_PNG) {
+            char b[48];
+            sceClibSnprintf(b, sizeof b, "Custom PNG (custom/category%d.png)", s_ucat_cur - NCAT_FIXED + 1);
+            w_copy(line, 64, L""), w_cat_ascii(line, 64, b);
+        } else w_copy(line, 64, L""), w_cat_ascii(line, 64, cat_name(r));
         break;
     case OPT_UCAT_APPS: { /* every app; the ones in this category say so */
         int i = ucat_app_at(r);
@@ -4231,10 +4236,39 @@ static void name_cat_begin(int c) {
     opt_set_mode(OPT_NAME);
     xs_log("custom category %d: keyboard open", c);
 }
-/* a custom category's icon: the texture of the built-in category it borrows */
+/* issue #18: icon NCAT_FIXED = the user's own PNG, ux0:data/psp2xmb/custom/
+ * category<1..4>.png (plain RGBA/RGB PNG, at most 128 x 128). Read only
+ * after boot (ucat_png_update); Game's icon stands in until then, or when
+ * the file is missing or refused */
+static int s_ucat_png_ok;
+static intrusive_ptr<graph::Surface> load_png_file(const char *path);
+static int ucat_png(int c) {
+    char path[64];
+    sceClibSnprintf(path, sizeof path, CUSTOM_DIR "category%d.png", c - NCAT_FIXED + 1);
+    SceIoStat st;
+    int there = sceIoGetstat(path, &st) >= 0;
+    if (!there || st.st_size > 128 * 1024) {
+        xs_log("custom category %d: %s %s, Game's icon instead", c, path, there ? "over 128 KB" : "not there");
+        return 0;
+    }
+    intrusive_ptr<graph::Surface> surf = load_png_file(path);
+    if (!surf.get() || surf->GetWidth() > 128 || surf->GetHeight() > 128) {
+        xs_log("custom category %d: %s not loaded or over 128 x 128, Game's icon instead", c, path);
+        return 0;
+    }
+    s_cat[c]->SetTexture(surf);
+    xs_log("custom category %d: own icon %s (%d x %d)", c, path, (int)surf->GetWidth(), (int)surf->GetHeight());
+    return 1;
+}
+/* a custom category's icon: the texture of the built-in category it borrows, or its own PNG */
 static void ucat_tex(int c) {
     if (c < NCAT_FIXED || c >= NCAT || !s_cat[c]) return;
-    ui::Widget *src = s_cat[s_ucat_icon[c - NCAT_FIXED]];
+    int ic = s_ucat_icon[c - NCAT_FIXED];
+    if (ic == UCAT_PNG) {
+        if (s_ucat_png_ok && ucat_png(c)) return;
+        ic = 4;
+    }
+    ui::Widget *src = s_cat[ic];
     if (!src) return;
     intrusive_ptr<graph::Surface> t;
     src->GetTexture(t);
@@ -4586,11 +4620,11 @@ static void opt_apply(void) {
     }
     case OPT_UCAT_ICON: { /* commits the pick, back to the category's panel */
         int c = s_ucat_cur;
-        if (cat_exists(c) && r >= 0 && r < NCAT_FIXED) {
+        if (cat_exists(c) && r >= 0 && r <= UCAT_PNG) {
             s_ucat_icon[c - NCAT_FIXED] = (uint8_t)r;
             ucat_tex(c);
             save_settings();
-            xs_log("custom category %d: icon of %s (picked from the list)", c, cat_name(r));
+            xs_log("custom category %d: icon of %s (picked from the list)", c, r == UCAT_PNG ? "its own PNG" : cat_name(r));
         }
         opt_set_mode(OPT_UCAT_ITEM);
         s_opt_sel = 1;
@@ -6326,6 +6360,16 @@ static void frame(void *arg) {
     opt_glow_pulse();
     cat_hd_update();
     glow_update();
+    {   /* issue #18: custom category PNGs, once, ~3 s after the theme (not on the boot path) */
+        static int frames;
+        if (s_theme_loaded && !s_ucat_png_ok && ++frames >= 180) {
+            s_ucat_png_ok = 1;
+            int n = 0;
+            for (int c = NCAT_FIXED; c < NCAT; c++)
+                if (cat_exists(c) && s_ucat_icon[c - NCAT_FIXED] == UCAT_PNG) ucat_tex(c), n++;
+            xs_log("custom category icons: %d own PNGs asked for", n);
+        }
+    }
     uint64_t lt0 = now_us();
     unsigned il0 = s_icon_loads;
     layout_bar();
