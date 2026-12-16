@@ -880,6 +880,16 @@ static void rebuild_flist(void) {
     }
 }
 
+/* folder slot a's name before slot b's, A-Z with case ignored */
+static int folder_name_before(int a, int b) {
+    for (int i = 0; i < FOLDER_NAME; i++) {
+        int x = (unsigned char)s_folder_name[a][i], y = (unsigned char)s_folder_name[b][i];
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y || !x) return x < y;
+    }
+    return 0;
+}
 static void build_lists(void) {
     static int lcap;
     for (int c = 0; c < NCAT && lcap != s_app_cap; c++)
@@ -909,8 +919,18 @@ static void build_lists(void) {
         for (int j = s_list_n[c] - 1; j >= 0; j--) s_list[c][j + nf] = s_list[c][j];
         int f = 0;
         for (int k = 0; k < MAX_FOLDERS; k++)
-            if (s_folder_name[k][0] && s_folder_cat[k] == c) s_list[c][f++] = (short)ENTRY_FOLDER(k + 1);
+            if (s_folder_name[k][0] && s_folder_cat[k] == c) {
+                int j = f++;
+                /* issue #19: Sort A-Z puts the folders A-Z too (case ignored); else creation order */
+                while (s_sort_az && j > 0 && folder_name_before(k, s_list[c][j - 1] - MAX_APPS - 1)) {
+                    s_list[c][j] = s_list[c][j - 1];
+                    j--;
+                }
+                s_list[c][j] = (short)ENTRY_FOLDER(k + 1);
+            }
         s_list_n[c] += nf;
+        static int az_logged;
+        if (s_sort_az && nf > 1 && !az_logged++) xs_log("folders: %d in category %d sorted A-Z", nf, c);
     }
     rebuild_flist();
     s_lists_gen++;
