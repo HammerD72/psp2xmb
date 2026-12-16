@@ -5432,6 +5432,14 @@ static void ps_switch_poll(float x0) {
     if (s_ps_switch && ((pick & ~old_pick) || tapped)) pick_t = now;
     old_pick = pick;
     if (edge) {
+        /* user: PS pressed while the switcher was still closing from its Home
+         * card (pick_t pending, < 0.7 s) reopens it; flipping turned the XMB
+         * on under the cards with the D-pad driving it */
+        if (s_ps_switch && pick_t) {
+            moved = 0, home_t = now, pick_t = 0;
+            xs_log("ps: PS during the Home-card close, switcher stays on (strip x %d)", (int)x0);
+            return;
+        }
         s_ps_switch = !s_ps_switch, moved = 0, home_t = now, pick_t = 0;
         xs_log("ps: switcher %s (strip x %d)", s_ps_switch ? "on, XMB hidden" : "off", (int)x0);
         return;
