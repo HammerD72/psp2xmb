@@ -2962,7 +2962,7 @@ static void clock_place(int minute_of_day) {
     /* bolt: 10 px wide, 4 px after the %'s ink (16 pt: digits 10.5 px each,
      * "%" 14.8 px of ink), raised 3 px to sit on the "%"'s middle */
     float tw = (float)s_bat_digits * 10.5f + 14.8f;
-    if (s_bat_bolt) s_bat_bolt->SetPos(944.0f - (float)BAT_ROOM + 6.0f + tw + 4.0f + 5.0f - 480.0f + dx, 272.0f - 52.0f + 3.0f + dy, 0.0f);
+    if (s_bat_bolt) s_bat_bolt->SetPos(944.0f - (float)BAT_ROOM + 6.0f + tw + 4.0f + 5.0f - 480.0f + dx, 272.0f - 52.0f + 2.0f + dy, 0.0f); /* user: 1 px lower than the +3 */
     if (s_clock_line) s_clock_line->SetPos(944.0f - 110.0f - 480.0f + dx, 272.0f - 66.0f + dy, 0.0f);
 }
 static void update_clock(void) {
@@ -7521,8 +7521,8 @@ static void open_page(void) {
     if (s_clock) s_clock->SetPos(944.0f - 140.0f - 480.0f, 272.0f - 52.0f, 0.0f);
     s_battery = (ui::Text *)s_page->FindChild("xmb_battery");
     s_bat_bolt = s_page->FindChild("xmb_bat_bolt");
-    if (s_bat_bolt) s_bat_bolt->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
-    xs_log("clock: battery text %s, charging bolt %s", s_battery ? "found" : "missing (old rco?): % stays in the clock line", s_bat_bolt ? "found (steady)" : "missing");
+    if (s_bat_bolt) s_bat_bolt->SetColor(1.0f, 1.0f, 1.0f, 0.0f), s_bat_bolt->SetScale(1.1f, 1.1f, 1.0f); /* user: 10% larger */
+    xs_log("clock: battery text %s, charging bolt %s", s_battery ? "found" : "missing (old rco?): % stays in the clock line", s_bat_bolt ? "found (steady, 110%, 1 px lower)" : "missing");
     s_clock_line = s_page->FindChild("xmb_clock_line");
     if (s_clock_line) s_clock_line->SetPos(944.0f - 110.0f - 480.0f, 272.0f - 66.0f, 0.0f), s_clock_line->SetColor(1.0f, 1.0f, 1.0f, 0.25f);
     if (s_dim_plane) s_dim_plane->SetColor(0.0f, 0.0f, 0.0f, 0.0f), s_dim_plane->SetPos(0.0f, 0.0f, 0.0f);
