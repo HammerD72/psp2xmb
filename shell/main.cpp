@@ -416,6 +416,8 @@ static short *s_list[NCAT];    /* per category: app indices, sorted by title */
 static int s_list_n[NCAT];
 static int s_item_cat[NCAT];   /* remembered selection per category */
 static int s_lists_gen;        /* bumped whenever the lists are rebuilt */
+static int s_carry = -1;       /* Square = Move: entry being carried (app index or ENTRY_FOLDER), -1 none */
+static int s_carry_cat;        /* its category when picked up */
 /* ---------- custom folders ----------
  * Folder k (slot 0..15) has id k+1; id 0 = in no folder. Kept in state.txt
  * by title ID, so they survive reboots and reinstalls. 784 bytes resident.
@@ -1883,7 +1885,9 @@ static void icons_restyle(void) {
 static void sub_line(int e, wchar_t *w) {
     char b[48];
     b[0] = 0;
-    if (e >= ENTRY_CFG(0)) {
+    if (e == s_carry) {
+        sceClibSnprintf(b, sizeof b, "Moving: Left/Right = category, Square = drop");
+    } else if (e >= ENTRY_CFG(0)) {
         if (e == ENTRY_CFG(26)) sceClibSnprintf(b, sizeof b, "github.com/originalflava/psp2xmb");
     } else if (e >= MAX_APPS) {
         int id = e - MAX_APPS, n = 0;
@@ -2280,8 +2284,10 @@ static void layout_items(void) {
              * nothing until the real icon is there, then it is there */
             ic->SetColor(1.0f, 1.0f, 1.0f, icon_ok[k] ? 0.92f * alpha * fi * fi * (3.0f - 2.0f * fi) : 0.0f); /* PS3: icons never fully solid */
         }
-        if (s_sub && pos == s_item && !s_sub_off) {
-            if (i != sub_entry || s_lists_gen != sub_gen) {
+        if (s_sub && pos == s_item && (!s_sub_off || s_carry >= 0)) {
+            static int sub_carry = -1;
+            if (i != sub_entry || s_lists_gen != sub_gen || s_carry != sub_carry) { /* the Move hint comes and goes */
+                sub_carry = s_carry;
                 wchar_t w[48];
                 sub_line(i, w);
                 s_sub->SetString(paf::wstring(w));
@@ -5067,6 +5073,72 @@ static unsigned stick_dir(const SceCtrlData &pad) {
     }
     return stick;
 }
+/* ---------- Square = Move (user): pick the selected app or folder up,
+ * Left/Right carries it to another category, Square / X / O drops it.
+ * Nothing is written until the drop. */
+static int carry_movable(int e) {
+    if (e < 0) return 0;
+    if (e < MAX_APPS) return s_apps[e].system != 2 && !(s_apps[e].system == 1 && wcontains(s_apps[e].title, "troph")); /* XMB Settings, Trophies stay on top */
+    return e < ENTRY_CFG(0) && !s_open_folder; /* a folder, from its category's list */
+}
+static int carry_find(void) { /* the cursor back on the carried entry after the lists changed */
+    short *l = view_list();
+    for (int k = 0, n = view_n(); l && k < n; k++)
+        if (l[k] == s_carry) {
+            s_item = k;
+            anim_snap(&s_item_anim, (float)k);
+            return 1;
+        }
+    return 0;
+}
+static void carry_begin(void) {
+    if (s_open_folder == FOLDER_CFG) return;
+    int e = cur_entry(s_item);
+    if (!carry_movable(e)) {
+        xs_log("move: Square on entry %d: it can't be moved", e);
+        return;
+    }
+    s_carry = e, s_carry_cat = s_selected;
+    sfx_play(SFX_DECIDE);
+    xs_log("move: picked up %s in category %d", e < MAX_APPS ? s_apps[e].id : s_folder_name[e - MAX_APPS - 1], s_selected);
+}
+static void carry_drop(const char *how) {
+    int e = s_carry;
+    s_carry = -1;
+    if (s_selected != s_carry_cat) {
+        save_user_cats();
+        if (e >= MAX_APPS) folders_changed();
+    }
+    sfx_play(SFX_DECIDE);
+    xs_log("move: dropped (%s) in category %d (from %d)", how, s_selected, s_carry_cat);
+}
+static void carry_cat(int step) { /* Left/Right: the carried entry into the next category on the bar */
+    if (s_open_folder) return; /* inside a folder Left/Right mean nothing while carrying */
+    int c = cat_next(s_selected, step);
+    if (c < 0) return;
+    if (s_carry < MAX_APPS) {
+        s_apps[s_carry].cat = (char)c, s_apps[s_carry].user_cat = (char)c;
+    } else {
+        int id = s_carry - MAX_APPS;
+        s_folder_cat[id - 1] = (uint8_t)c;
+        for (int i = 0; i < s_app_count; i++) /* its apps follow, so a later Delete Folder leaves them here */
+            if (s_folder_id[i] == id) s_apps[i].cat = (char)c, s_apps[i].user_cat = (char)c;
+    }
+    move_cat(step);
+    build_lists();
+    carry_find();
+    sfx_play(SFX_CURSOR);
+}
+static void carry_input(unsigned p) {
+    if (cur_entry(s_item) != s_carry && !carry_find()) { /* the lists were rebuilt under it (rescan) */
+        s_carry = -1;
+        xs_log("move: carried entry gone, put down");
+        return;
+    }
+    if (p & (SCE_CTRL_SQUARE | s_btn_ok | s_btn_back)) carry_drop(p & SCE_CTRL_SQUARE ? "Square" : "X / O");
+    else if (p & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) carry_cat(p & SCE_CTRL_RIGHT ? 1 : -1);
+}
+
 static void handle_input(void) {
     static unsigned held, old_buttons;
     static uint64_t next_repeat;
@@ -5142,6 +5214,14 @@ static void handle_input(void) {
     if (s_arrange) {
         arrange_input(pressed | panel_repeat(pad.buttons, pressed));
         return;
+    }
+    if (s_carry >= 0) {
+        carry_input(pressed | stick_new);
+        return;
+    }
+    if (pressed & SCE_CTRL_SQUARE) {
+        carry_begin();
+        if (s_carry >= 0) return;
     }
     if (pressed & SCE_CTRL_SELECT) { /* XMB Settings > Select button */
         int app = select_app();
