@@ -862,6 +862,12 @@ static void save_played(void) {
 
 /* the suspended app, listed first in its category (-1: none) */
 static int s_running_app = -1;
+/* app deletion (app_uninstall): its state and title ID, here so a launch can refuse it */
+static volatile int s_uninst_state; /* 0 idle, 1 running, 2 finished (frame() rescans) */
+static char s_uninst_id[12];
+static int app_deleting(int app) {
+    return s_uninst_state && app >= 0 && app < s_app_count && sceClibMemcmp(s_apps[app].id, s_uninst_id, 9) == 0;
+}
 /* list order: most recently used first, then by title */
 static int app_before(int a, int b) {
     if ((s_apps[a].system == 2) != (s_apps[b].system == 2)) return s_apps[a].system == 2; /* XMB Settings on top */
@@ -2426,6 +2432,10 @@ static int uri_encode(char *d, int n, const char *s) {
 }
 static void launch_app(int app, int direct) {
     if (app < 0) return;
+    if (app_deleting(app)) { /* user: X before the deleted app left the list opened "unavailable" */
+        xs_log("launch: %s is being deleted, not started", s_apps[app].id);
+        return;
+    }
     if (s_apps[app].system == 2) {
         cfg_inplace_open();
         return;
@@ -2840,7 +2850,10 @@ static void launch_selected(void) {
         return;
     }
     int app = cur_app(s_item);
-    if (app < 0) return;
+    if (app < 0 || app_deleting(app)) {
+        if (app >= 0) xs_log("launch: X on %s while it is being deleted: ignored", s_apps[app].id);
+        return;
+    }
     s_la_app = s_apps[app].system ? -1 : app; /* launch_app arms it for Sony's NPXS apps too */
     /* user: X on the suspended game resumes it at once. psgm:play on a
      * suspended title resumes it (launch_app: RetroArch "only resumes");
@@ -3616,9 +3629,7 @@ static int s_del_armed, s_del_row; /* folder waiting for its second Delete press
 static int s_del_app = -1;         /* app waiting for its second Delete press */
 /* app deletion: Sony's promoter (as VitaShell / the LiveArea delete), on its
  * own thread; frame() rescans when it is done */
-static volatile int s_uninst_state; /* 0 idle, 1 running, 2 finished */
 static volatile int s_uninst_res;
-static char s_uninst_id[12];
 static int uninst_thread(SceSize, void *) {
     /* each step logged: p177 got 0x80103A07 twice without knowing from which */
     int r = sceSysmoduleLoadModuleInternal(SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL);
