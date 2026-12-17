@@ -201,7 +201,7 @@ static int ucat_alloc(void) {
     return s_ucat_name != NULL;
 }
 static int s_start_cat = -1; /* XMB Settings "Start in": -1 the last used category, else that category */
-static int s_sort_az;      /* XMB Settings "Sort": 0 recently played first, 1 A-Z */
+static int s_sort;      /* XMB Settings "Sort": 0 recently played first, 1 A-Z, 2 Manual (Square = Move, order.txt) */
 static int s_vol_level = 2; /* XMB Settings "Sound volume": 0 low, 1 mid, 2 high */
 static int s_bat_on = 1;   /* XMB Settings "Battery %" next to the clock */
 static int s_clock_force;  /* redraw the clock line now */
@@ -395,6 +395,7 @@ struct App {
     char version[8];    /* APP_VER */
     int played;         /* order of last use (higher = more recent), 0 = never */
     int pdate;          /* day of last use, yyyymmdd (0 = unknown) */
+    int rank;           /* Sort: Manual position in its list (lower first), 0 = not placed */
     wchar_t title[64];
 };
 static App *s_apps;
@@ -816,6 +817,39 @@ static void load_played(void) {
     }
 }
 
+/* Sort: Manual order, ux0:data/psp2xmb/order.txt: "<TITLEID> <rank>" per placed app.
+ * Read at boot only when Sort is Manual; kept in memory once read or seeded */
+#define ORDER_PATH "ux0:data/psp2xmb/order.txt"
+static int s_order_have, s_order_dirty;
+static int load_order(void) {
+    for (int i = 0; i < s_app_count; i++) s_apps[i].rank = 0;
+    Scratch s(32768);
+    if (!s.p || read_file(ORDER_PATH, s) <= 0) return 0;
+    int n = 0;
+    for (char *l = s.p; *l;) {
+        char *e = l;
+        while (*e && *e != '\n') e++;
+        if (e - l >= 11 && l[9] == ' ') {
+            int v = 0;
+            for (char *c = l + 10; c < e && *c >= '0' && *c <= '9'; c++) v = v * 10 + (*c - '0');
+            for (int i = 0; i < s_app_count && v; i++)
+                if (sceClibMemcmp(s_apps[i].id, l, 9) == 0) s_apps[i].rank = v, n++;
+        }
+        l = *e ? e + 1 : e;
+    }
+    s_order_have = 1;
+    xs_log("order: %d apps placed from %s", n, ORDER_PATH);
+    return n;
+}
+static void save_order(void) {
+    Scratch s(32768);
+    if (!s.p) return;
+    int on = 0;
+    for (int i = 0; i < s_app_count; i++)
+        if (s_apps[i].rank > 0 && on + 24 < s.n) on += sceClibSnprintf(s.p + on, s.n - on, "%s %d\n", s_apps[i].id, s_apps[i].rank);
+    write_file(ORDER_PATH, s.p, on);
+}
+
 static void save_played(void) {
     Scratch s(16384);
     if (!s.p) return;
@@ -833,8 +867,14 @@ static int app_before(int a, int b) {
     if ((s_apps[a].system == 2) != (s_apps[b].system == 2)) return s_apps[a].system == 2; /* XMB Settings on top */
     int ta = s_apps[a].system == 1 && wcontains(s_apps[a].title, "troph"), tb = s_apps[b].system == 1 && wcontains(s_apps[b].title, "troph");
     if (ta != tb) return ta; /* Trophy Collection always first, as on the PS3 */
+    if (s_sort == 2) { /* Manual: placed ones in their order, the rest after them by title */
+        int ra = s_apps[a].rank, rb = s_apps[b].rank;
+        if (!ra != !rb) return ra != 0;
+        if (ra != rb) return ra < rb;
+        return wless(s_apps[a].title, s_apps[b].title);
+    }
     if ((a == s_running_app) != (b == s_running_app)) return a == s_running_app;
-    if (!s_sort_az && s_apps[a].played != s_apps[b].played) return s_apps[a].played > s_apps[b].played;
+    if (!s_sort && s_apps[a].played != s_apps[b].played) return s_apps[a].played > s_apps[b].played;
     return wless(s_apps[a].title, s_apps[b].title);
 }
 
@@ -925,7 +965,7 @@ static void build_lists(void) {
             if (s_folder_name[k][0] && s_folder_cat[k] == c) {
                 int j = f++;
                 /* issue #19: Sort A-Z puts the folders A-Z too (case ignored); else creation order */
-                while (s_sort_az && j > 0 && folder_name_before(k, s_list[c][j - 1] - MAX_APPS - 1)) {
+                while (s_sort == 1 && j > 0 && folder_name_before(k, s_list[c][j - 1] - MAX_APPS - 1)) {
                     s_list[c][j] = s_list[c][j - 1];
                     j--;
                 }
@@ -933,7 +973,7 @@ static void build_lists(void) {
             }
         s_list_n[c] += nf;
         static int az_logged;
-        if (s_sort_az && nf > 1 && !az_logged++) xs_log("folders: %d in category %d sorted A-Z", nf, c);
+        if (s_sort == 1 && nf > 1 && !az_logged++) xs_log("folders: %d in category %d sorted A-Z", nf, c);
     }
     rebuild_flist();
     s_lists_gen++;
@@ -1456,6 +1496,7 @@ static void scan_apps(void) {
     load_user_cats();
     load_names();
     load_played();
+    if (s_sort == 2) load_order();
     build_lists();
     icons_boot_check();
     for (int i = 0; i < s_app_count; i++)
@@ -1886,7 +1927,7 @@ static void sub_line(int e, wchar_t *w) {
     char b[48];
     b[0] = 0;
     if (e == s_carry) {
-        sceClibSnprintf(b, sizeof b, "Moving: Left/Right = category, Square = drop");
+        sceClibSnprintf(b, sizeof b, "Moving: D-pad moves it, Square drops it");
     } else if (e >= ENTRY_CFG(0)) {
         if (e == ENTRY_CFG(26)) sceClibSnprintf(b, sizeof b, "github.com/originalflava/psp2xmb");
     } else if (e >= MAX_APPS) {
@@ -2533,6 +2574,7 @@ static void save_state(void) {
     for (int i = 0; i < s_app_count; i++)
         if (folder_exists(s_folder_id[i]) && n + 20 < s.n) n += sceClibSnprintf(s.p + n, s.n - n, "A %s %d\n", s_apps[i].id, s_folder_id[i]);
     write_file(STATE_PATH, s.p, n);
+    if (s_order_dirty) s_order_dirty = 0, save_order(); /* Sort: Manual, with the same debounce */
 }
 
 static int parse_int(const char **p) {
@@ -3229,7 +3271,7 @@ static void save_settings_now(void) {
     if (s_icon_set) n += sceClibSnprintf(b + n, sizeof b - n, "icons theme\n");
     if (s_log_verbose) n += sceClibSnprintf(b + n, sizeof b - n, "log debug\n");
     n += sceClibSnprintf(b + n, sizeof b - n, "sfx %d\n", s_sfx_on);
-    n += sceClibSnprintf(b + n, sizeof b - n, "sort %d\nvolume %d\nbattery %d\nidle %d\n", s_sort_az, s_vol_level, s_bat_on, s_idle_opt);
+    n += sceClibSnprintf(b + n, sizeof b - n, "sort %d\nvolume %d\nbattery %d\nidle %d\n", s_sort, s_vol_level, s_bat_on, s_idle_opt);
     n += sceClibSnprintf(b + n, sizeof b - n, "roms %d\n", s_roms_on);
     if (s_select_act) n += sceClibSnprintf(b + n, sizeof b - n, "select %s\n", s_select_act);
     for (int c = 0; c < ROM_CONSOLES; c++)
@@ -3256,7 +3298,7 @@ static void load_settings(void) {
     for (char *l = b; *l; l++)
         if (sceClibStrncmp(l, "sfx ", 4) == 0) s_sfx_on = l[4] != '0';
     for (char *l = b; *l; l++) {
-        if (sceClibStrncmp(l, "sort ", 5) == 0) s_sort_az = l[5] == '1';
+        if (sceClibStrncmp(l, "sort ", 5) == 0) s_sort = l[5] >= '0' && l[5] <= '2' ? l[5] - '0' : 0;
         if (sceClibStrncmp(l, "volume ", 7) == 0 && l[7] >= '0' && l[7] <= '2') s_vol_level = l[7] - '0';
         if (sceClibStrncmp(l, "battery ", 8) == 0) s_bat_on = l[8] != '0';
         if (sceClibStrncmp(l, "idle ", 5) == 0 && l[5] >= '0' && l[5] <= '4') s_idle_opt = l[5] - '0';
@@ -3326,7 +3368,7 @@ static void load_settings(void) {
     sfx_volume(s_vol_level);
     int nu = 0;
     for (int c = NCAT_FIXED; c < NCAT; c++) nu += cat_exists(c);
-    xs_log("settings: sort %s, volume %d, battery %d, %d custom categories", s_sort_az ? "a-z" : "recent", s_vol_level, s_bat_on, nu);
+    xs_log("settings: sort %s, volume %d, battery %d, %d custom categories", s_sort == 2 ? "manual" : s_sort ? "a-z" : "recent", s_vol_level, s_bat_on, nu);
     for (char *l = b; *l; l++)
         if (sceClibStrncmp(l, "wave ", 5) == 0)
             for (int i = 0; i < wave_preset_count(); i++) {
@@ -3514,7 +3556,7 @@ static void cfg_line(int r, wchar_t *line) {
         w_cat_ascii(line, 64, s_sfx_on ? "On" : "Off");
     } else if (r == 10) {
         w_copy(line, 64, L"Sort:  ");
-        w_cat_ascii(line, 64, s_sort_az ? "A-Z" : "Recently played");
+        w_cat_ascii(line, 64, s_sort == 2 ? "Manual" : s_sort ? "A-Z" : "Recently played");
     } else if (r == 11) {
         static const char *const v[3] = {"Low", "Medium", "High"};
         w_copy(line, 64, L"Sound volume:  ");
@@ -4055,7 +4097,7 @@ static void wave_preview(void) {
  * categories and the apps in them, folders, hidden apps (user content). */
 static void reset_all_settings(void) {
     int roms = s_roms_on;
-    s_start_cat = -1, s_sort_az = 0, s_vol_level = 2, s_bat_on = 1, s_idle_opt = 1, s_roms_on = 0, s_sfx_on = 1;
+    s_start_cat = -1, s_sort = 0, s_vol_level = 2, s_bat_on = 1, s_idle_opt = 1, s_roms_on = 0, s_sfx_on = 1;
     s_sub_off = 0, s_wave_preset = 1, s_log_verbose = 0, s_oled = 0, s_la_skip = 0;
     if (!s_icon_card) s_icon_card = 1, icons_restyle();
     if (s_icon_set) s_icon_set = 0, s_icon_restart = 1;
@@ -4079,6 +4121,35 @@ static void reset_all_settings(void) {
 }
 
 static void notif_open(const char *why, int taps);
+/* Sort: Manual starts from the order on screen (each list numbered as it is
+ * now), unless order.txt already has one */
+static void seed_order(void) {
+    uint64_t t0 = now_us();
+    int r = 0;
+    for (int c = 0; c < NCAT; c++)
+        for (int k = 0; s_list[c] && k < s_list_n[c]; k++)
+            if (s_list[c][k] < MAX_APPS) s_apps[s_list[c][k]].rank = (1 << 20) + k, r++;
+    Scratch s(sizeof(short) * (s_app_cap + 1));
+    for (int f = 1; s.p && f <= MAX_FOLDERS; f++) { /* folder contents, sorted as rebuild_flist does */
+        if (!s_folder_name[f - 1][0]) continue;
+        short *o = (short *)s.p;
+        int n = 0;
+        for (int i = 0; i < s_app_count; i++) {
+            if (s_folder_id[i] != f || s_apps[i].hidden) continue;
+            int j = n++;
+            while (j > 0 && app_before(i, o[j - 1])) o[j] = o[j - 1], j--;
+            o[j] = (short)i;
+        }
+        for (int k = 0; k < n; k++) s_apps[o[k]].rank = (1 << 20) + k, r++;
+    }
+    s_order_have = 1, s_order_dirty = 1;
+    s_state_dirty = 1, s_state_t = now_us();
+    xs_log("order: Manual seeded from the current order (%d apps, %d ms)", r, (int)((now_us() - t0) / 1000));
+}
+static void sort_set(int v) {
+    if (v == 2 && s_sort != 2 && !s_order_have && load_order() == 0) seed_order(); /* while s_sort is the old order */
+    s_sort = v;
+}
 /* X on an in-place XMB Settings row */
 static void cfg_activate(int r) {
     if (r == 25) { /* Notifications & Downloads: Sony's status bar back, its panel a tap away; O returns */
@@ -4137,10 +4208,10 @@ static void cfg_activate(int r) {
         save_settings();
         xs_log("settings: sfx %s", s_sfx_on ? "on" : "off");
     } else if (r == 10) {
-        s_sort_az = !s_sort_az;
+        sort_set((s_sort + 1) % 3);
         save_settings();
         build_lists(); /* not lists_changed: that would close the Settings list we're in */
-        xs_log("settings: sort %s", s_sort_az ? "a-z" : "recent");
+        xs_log("settings: sort %s", s_sort == 2 ? "manual" : s_sort ? "a-z" : "recent");
     } else if (r == 11) {
         s_vol_level = (s_vol_level + 1) % 3;
         sfx_volume(s_vol_level);
@@ -5129,6 +5200,47 @@ static void carry_cat(int step) { /* Left/Right: the carried entry into the next
     carry_find();
     sfx_play(SFX_CURSOR);
 }
+/* Up/Down: swaps it with its neighbour. Apps: Sort becomes Manual (seeded
+ * from what's on screen, so nothing jumps); folders: their slots swap */
+static void carry_step(int d) {
+    int e2 = cur_entry(s_item + d);
+    if (!carry_movable(e2) || (e2 < MAX_APPS) != (s_carry < MAX_APPS)) return; /* list end, a pinned row, or apps vs folders */
+    if (s_sort != 2) {
+        sort_set(2);
+        save_settings();
+        build_lists();
+        carry_find();
+        e2 = cur_entry(s_item + d);
+        xs_log("move: Up/Down while moving, Sort is Manual now");
+        if (!carry_movable(e2) || (e2 < MAX_APPS) != (s_carry < MAX_APPS)) return;
+    }
+    if (s_carry < MAX_APPS) {
+        short *l = view_list();
+        for (int k = 0, n = view_n(); k < n; k++) /* this list numbered as it stands, then the two swap */
+            if (l[k] < MAX_APPS) s_apps[l[k]].rank = (1 << 20) + k;
+        int t = s_apps[s_carry].rank;
+        s_apps[s_carry].rank = s_apps[e2].rank, s_apps[e2].rank = t;
+        s_order_dirty = 1;
+    } else {
+        int a = s_carry - MAX_APPS - 1, b = e2 - MAX_APPS - 1;
+        char nm[FOLDER_NAME];
+        sceClibMemcpy(nm, s_folder_name[a], FOLDER_NAME);
+        sceClibMemcpy(s_folder_name[a], s_folder_name[b], FOLDER_NAME);
+        sceClibMemcpy(s_folder_name[b], nm, FOLDER_NAME);
+        uint8_t ct = s_folder_cat[a];
+        s_folder_cat[a] = s_folder_cat[b], s_folder_cat[b] = ct;
+        for (int i = 0; i < s_app_count; i++)
+            if (s_folder_id[i] == a + 1) s_folder_id[i] = (uint8_t)(b + 1);
+            else if (s_folder_id[i] == b + 1) s_folder_id[i] = (uint8_t)(a + 1);
+        s_carry = ENTRY_FOLDER(b + 1);
+    }
+    s_state_dirty = 1, s_state_t = now_us(); /* written once still (state.txt, order.txt) */
+    build_lists();
+    carry_find();
+    sfx_play(SFX_CURSOR);
+    static int logged;
+    if (!logged++) xs_log("move: first Up/Down swap (%s)", s_carry < MAX_APPS ? "apps, Manual order" : "folders, slots");
+}
 static void carry_input(unsigned p) {
     if (cur_entry(s_item) != s_carry && !carry_find()) { /* the lists were rebuilt under it (rescan) */
         s_carry = -1;
@@ -5137,6 +5249,7 @@ static void carry_input(unsigned p) {
     }
     if (p & (SCE_CTRL_SQUARE | s_btn_ok | s_btn_back)) carry_drop(p & SCE_CTRL_SQUARE ? "Square" : "X / O");
     else if (p & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) carry_cat(p & SCE_CTRL_RIGHT ? 1 : -1);
+    else if (p & (SCE_CTRL_UP | SCE_CTRL_DOWN)) carry_step(p & SCE_CTRL_DOWN ? 1 : -1);
 }
 
 static void handle_input(void) {
