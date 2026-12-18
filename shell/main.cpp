@@ -4023,7 +4023,7 @@ static void opt_draw(void) {
          * its left edge lines up with the rows' */
         s_opt_title->SetPos(OPT_RX + 340.0f * 0.15f / 2.0f + s_opt_dx, OPT_TITLE_Y, 0.0f);
         static int title_logged;
-        if (!title_logged++) xs_log("triangle menu: PS3 layout, line at x 660, text at 668, rows %d px apart from y %d", (int)OPT_PITCH, (int)(272.0f - OPT_ROW_Y(0)));
+        if (!title_logged++) xs_log("triangle menu: PS3 layout, line at x 660, text at 668, rows %d px apart from y %d, row text 17 px (rco xmb_style_opt, was 19)", (int)OPT_PITCH, (int)(272.0f - OPT_ROW_Y(0)));
         s_opt_title->SetColor(1.0f, 1.0f, 1.0f, a); /* header: pure white, a little larger */
         s_opt_title->SetScale(1.15f, 1.15f, 1.0f);
         if (s_opt_mode == OPT_NAME) {
