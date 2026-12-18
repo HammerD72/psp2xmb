@@ -465,7 +465,7 @@ static void cat_hd_update(void);
 static void glow_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
 #define CFG_ROWS 28 /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
-#define ROM_CONSOLES 30 /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
+#define ROM_CONSOLES 34 /* +ScummVM, PICO-8, RPG Maker, Flash (0.3.1) */ /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
 #define EMU_LEN 24 /* "@mednafen_pce_fast" (Emu4Vita++ core) + NUL */
 /* with ROMs shown, one "<console> emulator" row per console follows */
 static int cfg_rows(void);
@@ -1016,8 +1016,8 @@ struct RomCore { const char *name; const char *cores; const char *words; const c
 static const RomCore k_cores[] = {
     {"NES", "fceumm nestopia quicknes", "nes fc famicom nintendonintendoentertainment nintendoentertainmentsystem .nes .fds .unf", "nes", ""},
     {"SNES", "snes9x2005 snes9x2010 snes9x2002 snes9x", "snes sfc superfamicom supernintendo .smc .sfc .swc .fig", "snes9x snes", ""},
-    {"Game Boy", "gambatte mgba tgbdual", "gb gbc gameboy gameboycolor .gb .gbc .dmg", "gambatte", ""},
-    {"Game Boy Advance", "mgba gpsp vba_next", "gba advance gameboyadvance .gba", "mgba gpsp", ""},
+    {"Game Boy", "gambatte mgba tgbdual", "gb gbc gameboy gameboycolor .gb .gbc .dmg", "gambatte", "GBAD00001"},
+    {"Game Boy Advance", "mgba gpsp vba_next", "gba advance gameboyadvance .gba", "mgba gpsp", "GBAD00001"}, /* VitAdhoc (0.3.1) */
     {"Mega Drive", "genesis_plus_gx picodrive", "genesis megadrive md sega .md .gen .smd", "picodrive genesis", ""},
     {"PlayStation", "pcsx_rearmed", "psx ps1 playstation .cue .pbp .chd .m3u", "pcsx", ""},
     {"PC Engine", "mednafen_pce_fast mednafen_supergrafx", "pce pcengine turbografx tg16 supergrafx .pce .sgx", "pce", ""},
@@ -1045,7 +1045,23 @@ static const RomCore k_cores[] = {
     {"Vectrex", "vecx", "vectrex .vec", "", ""},
     {"Neo Geo", "fbalpha2012_neogeo fbneo", "neogeo", "", ""},
     {"Nintendo 3DS", "", "3ds nintendo3ds .3ds .cci", "azahar citra", "AZAHARPSV"},
+    /* 0.3.1, from RetroFlow's launchers: offered only when the app is installed.
+     * ScummVM and RPG Maker games are folders, not files (rom_dir_console) */
+    {"ScummVM", "scummvm", "scummvm scumm", "scummvm", "VSCU00001"},
+    {"PICO-8", "fake08", "pico8 pico .p8", "fake08 pico", "FAKE00008"},
+    {"RPG Maker", "", "rpgmaker easyrpg", "easyrpg", "EASYRPG01"},
+    {"Flash", "", "flash swf ruffle .swf", "ruffle flash", "RUFFLEVIT"},
 };
+/* how each standalone emulator takes the game (RetroFlow): most &param=,
+ * ScummVM &path=, EasyRPG &project-path= */
+static const char *emu_param_key(const char *tid) {
+    if (!sceClibStrncmp(tid, "VSCU00001", 9)) return "path";
+    if (!sceClibStrncmp(tid, "EASYRPG01", 9)) return "project-path";
+    return "param";
+}
+static int rom_dir_console(int c) { /* its games are folders */
+    return c >= 0 && (!sceClibStrncmp(k_cores[c].name, "ScummVM", 8) || !sceClibStrncmp(k_cores[c].name, "RPG Maker", 10));
+}
 /* Emu4Vita++ (EMU4VPLUS) cores, as RetroFlow names them without "eboot_" */
 static const char k_emu4_cores[] = " atari800 bluemsx chimerasnes dosbox_pure fba_lite fbalpha2012 fbneo fceumm fmsx fuse gambatte genesis_plus_gx gpsp handy mame2000 mame2003 mame2003_plus mednafen_lynx mednafen_ngp mednafen_pce_fast mednafen_supafaust mednafen_supergrafx mednafen_wswan mgba nestopia pcsx_rearmed picodrive prosystem snes9x snes9x2005_plus stella2014 tgbdual uae4arm vba_next vecx vice ";
 static int s_rom_seen[ROM_CONSOLES]; /* ROMs found per console this scan (Off ones too): which rows Settings shows */
@@ -1393,7 +1409,7 @@ static int rom_core(const char *folder, const char *file) {
 }
 static int s_rom_n;
 static int s_rom_off_skipped;
-static void add_rom(const char *dir, const char *folder, const char *file) {
+static void add_rom(const char *dir, const char *folder, const char *file, int dir_game = 0) {
     if (s_rom_n >= MAX_ROMS || s_app_count >= s_app_cap - 1) return;
     int core = rom_core(folder, file);
     if (core < 0) return;
@@ -1413,8 +1429,11 @@ static void add_rom(const char *dir, const char *folder, const char *file) {
     sceClibSnprintf(a->id, sizeof a->id, "R%08X", h);
     int t = 0;
     for (; file[t] && t < 63; t++) a->title[t] = (unsigned char)file[t];
-    while (t > 0 && a->title[t] != '.') t--; /* no extension */
-    a->title[t > 0 ? t : 63] = 0;
+    if (!dir_game) {
+        while (t > 0 && a->title[t] != '.') t--; /* no extension */
+        a->title[t > 0 ? t : 63] = 0;
+    } else
+        a->title[t] = 0; /* a game folder (ScummVM, RPG Maker): its whole name */
     w_copy(a->stitle, 64, a->title);
     a->system = 3;
     a->cat = 7; /* Emulators */
@@ -1425,10 +1444,9 @@ static void add_rom(const char *dir, const char *folder, const char *file) {
 static void scan_roms(void) {
     s_rom_n = 0;
     SceIoStat st;
-    if (sceIoGetstat("ux0:app/RETROVITA/eboot.bin", &st) < 0) {
-        xs_log("roms: RetroArch (RETROVITA) not installed, not listing");
-        return;
-    }
+    if (sceIoGetstat("ux0:app/RETROVITA/eboot.bin", &st) < 0) /* 0.3.1: standalone emulators (ScummVM, Flash...) list ROMs without it */
+        xs_log("roms: RetroArch (RETROVITA) not installed, standalone emulators only");
+    xs_log("roms: %d consoles known (0.3.1: ScummVM, PICO-8, RPG Maker, Flash; VitAdhoc for GB/GBA)", NCORES);
     if (!s_rom_path) s_rom_path = (char (*)[ROM_PATH])sce_paf_malloc(ROM_PATH * MAX_ROMS);
     if (!s_rom_path) return;
     SceUID d = sceIoDopen("ux0:roms");
@@ -1470,13 +1488,14 @@ static void scan_roms(void) {
         SceUID d2 = sceIoDopen(sub);
         if (d2 < 0) continue;
         SceIoDirent f;
+        int dirs = rom_dir_console(c);
         while (sceIoDread(d2, &f) > 0)
-            if (f.d_name[0] != '.' && !SCE_S_ISDIR(f.d_stat.st_mode)) {
+            if (f.d_name[0] != '.' && !SCE_S_ISDIR(f.d_stat.st_mode) == !dirs) { /* ScummVM / RPG Maker: the game folders */
                 if (s_rom_n >= cap) { /* p32: counting the rest took the scan to 11 s */
                     capped++;
                     break;
                 }
-                add_rom(sub, e.d_name, f.d_name);
+                add_rom(sub, e.d_name, f.d_name, dirs);
             }
         sceIoDclose(d2);
     }
@@ -2599,7 +2618,7 @@ static void launch_app(int app, int direct) {
                 n += sceClibSnprintf(u + n, sizeof u - n, "&rom=");
                 uri_encode(u + n, sizeof u - n, s_rom_path[k]);
             } else
-                sceClibSnprintf(u, sizeof u, "psgm:play?titleid=%.9s&param=%s", tid, s_rom_path[k]);
+                sceClibSnprintf(u, sizeof u, "psgm:play?titleid=%.9s&%s=%s", tid, emu_param_key(tid), s_rom_path[k]);
             /* suspended, it would only resume and drop the game: closed first */
             if (s_running_app >= 0 && !sceClibStrncmp(s_apps[s_running_app].id, tid, 9)) {
                 int d = sceAppMgrDestroyOtherApp();
