@@ -27,6 +27,7 @@ target_link_libraries(psp2xmb
   SceKernelThreadMgr_stub
   SceIofilemgr_stub
   SceCtrl_stub
+  SceHid_stub       # Bluetooth keyboard (main.cpp kb_poll)
   SceTouch_stub     # front panel swipe/tap (approved new library)
   SceRegistryMgr_stub
   SceAppMgr_stub

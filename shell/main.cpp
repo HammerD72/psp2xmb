@@ -23,6 +23,7 @@
 #undef protected
 #include <psp2/appmgr.h>
 #include <psp2/ctrl.h>
+#include <psp2/hid.h> /* Bluetooth keyboard (kb_poll) */
 #include <psp2/io/dirent.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/kernel/clib.h>
@@ -4839,6 +4840,154 @@ static void osk_key(char c) {
 static void osk_back(void) {
     if (s_osk_len) s_osk_buf[--s_osk_len] = 0;
 }
+
+/* ---------- Bluetooth keyboard (SceHid; probe/kbd log, 2026-12-18) ----------
+ * Read with sceHidKeyboardPeek, which leaves the reports to SceShell's own
+ * text input, and turned into pad bits (kb_buttons), so every input path and
+ * the PS3 key repeat treat the keys as buttons. The keyboard sends a report
+ * when a key goes down and one when it comes up, no repeats of its own; Peek
+ * keeps the last 16. Switched off, Peek fails and Enumerate finds none; back
+ * on, Enumerate gives a new handle. Layout: HID boot report (modifiers[0],
+ * keycodes[6], USB usage IDs). */
+#define KB_ENUM_US 1000000 /* look for a keyboard once a second while there is none */
+#define KB_POLL_US 4000    /* one Peek per frame, however many paths read the pad */
+static int s_kb_handle = -1;
+static unsigned char s_kb_held[6], s_kb_mods; /* keys down now, modifiers */
+static unsigned char s_kb_typed[8];           /* went down while naming, for kb_type */
+static int s_kb_typed_n;
+static unsigned char s_kb_ignore; /* the Enter / Esc that closed the naming panel: no button until it's up */
+static uint64_t s_kb_ts, s_kb_enum_t, s_kb_poll_t;
+
+static int kb_naming(void) { return s_opt_open && s_opt_mode == OPT_NAME; }
+
+static void kb_poll(void) {
+    if (!s_theme_loaded) return; /* rule 6: nothing on the boot path */
+    uint64_t now = now_us();
+    if (now - s_kb_poll_t < KB_POLL_US) return;
+    s_kb_poll_t = now;
+    int baseline = 0;
+    if (s_kb_handle < 0) {
+        if (s_kb_enum_t && now - s_kb_enum_t < KB_ENUM_US) return;
+        s_kb_enum_t = now;
+        int h[SCE_HID_MAX_DEVICE_COUNT];
+        for (int i = 0; i < SCE_HID_MAX_DEVICE_COUNT; i++) h[i] = -1;
+        if (sceHidKeyboardEnumerate(h, 1) <= 0 || h[0] < 0) return;
+        s_kb_handle = h[0], s_kb_ts = 0;
+        baseline = 1; /* reports from before (up to 16) are state, not presses */
+        xs_log("keyboard: found (handle %d)", h[0]);
+    }
+    SceHidKeyboardReport rep[SCE_HID_MAX_REPORT];
+    int got = sceHidKeyboardPeek((SceUInt32)s_kb_handle, (SceHidKeyboardReport **)rep, SCE_HID_MAX_REPORT);
+    if (got < 0) {
+        xs_log("keyboard: gone (0x%08X)", (unsigned)got);
+        s_kb_handle = -1, s_kb_enum_t = now, s_kb_mods = 0;
+        sce_paf_memset(s_kb_held, 0, sizeof s_kb_held);
+        return;
+    }
+    if (got > SCE_HID_MAX_REPORT) got = SCE_HID_MAX_REPORT;
+    if (!kb_naming()) s_kb_typed_n = 0;
+    for (;;) { /* the new reports, oldest first */
+        int b = -1;
+        for (int i = 0; i < got; i++)
+            if (rep[i].timestamp > s_kb_ts && (b < 0 || rep[i].timestamp < rep[b].timestamp)) b = i;
+        if (b < 0) break;
+        const SceHidKeyboardReport *r = &rep[b];
+        s_kb_ts = r->timestamp;
+        for (int i = 0; i < 6 && !baseline; i++) {
+            unsigned k = r->keycodes[i];
+            int held = 0;
+            for (int j = 0; j < 6; j++) held |= s_kb_held[j] == k;
+            if (!k || held) continue;
+            static int logged;
+            if (!logged++) xs_log("keyboard: first key 0x%02X", k);
+            if (kb_naming() && s_kb_typed_n < (int)sizeof s_kb_typed) s_kb_typed[s_kb_typed_n++] = (unsigned char)k;
+        }
+        sceClibMemcpy(s_kb_held, r->keycodes, sizeof s_kb_held);
+        s_kb_mods = r->modifiers[0];
+    }
+    if (s_kb_ignore) {
+        int held = 0;
+        for (int j = 0; j < 6; j++) held |= s_kb_held[j] == s_kb_ignore;
+        if (!held) s_kb_ignore = 0;
+    }
+}
+
+/* held keys as pad bits. While a name is typed only the arrows are buttons
+ * (they move the on-screen keys); the rest types (kb_type). */
+static unsigned kb_buttons(void) {
+    kb_poll();
+    unsigned b = 0;
+    int naming = kb_naming();
+    for (int i = 0; i < 6; i++) {
+        unsigned k = s_kb_held[i];
+        if (!k || k == s_kb_ignore) continue;
+        if (k == 0x52) b |= SCE_CTRL_UP;
+        else if (k == 0x51) b |= SCE_CTRL_DOWN;
+        else if (k == 0x50) b |= SCE_CTRL_LEFT;
+        else if (k == 0x4F) b |= SCE_CTRL_RIGHT;
+        else if (naming) continue;
+        else if (k == 0x28 || k == 0x58) b |= s_btn_ok;   /* Enter, keypad Enter */
+        else if (k == 0x29 || k == 0x2A) b |= s_btn_back; /* Esc, Backspace */
+        else if (k == 0x2B) b |= SCE_CTRL_TRIANGLE;       /* Tab */
+        else if (k == 0x2C) b |= SCE_CTRL_SQUARE;         /* Space */
+        else if (k == 0x4B) b |= SCE_CTRL_LTRIGGER;       /* Page Up */
+        else if (k == 0x4E) b |= SCE_CTRL_RTRIGGER;       /* Page Down */
+        else if (k == 0x3A) b |= SCE_CTRL_START;          /* F1 */
+        else if (k == 0x3B) b |= SCE_CTRL_SELECT;         /* F2 */
+    }
+    return b;
+}
+
+/* the pad, with the keyboard's keys in it */
+static void read_pad(SceCtrlData *pad) {
+    sce_paf_memset(pad, 0, sizeof *pad);
+    sceCtrlPeekBufferPositive(0, pad, 1);
+    pad->buttons |= kb_buttons();
+}
+
+/* naming a folder or category: letters, digits and the on-screen keys'
+ * symbols type, Backspace deletes, Enter is Done, Esc cancels.
+ * Returns 1 when the panel has closed. */
+static int kb_sym(char c) { /* the on-screen keys' symbols */
+    for (const char *q = ".-'&!?/+:"; *q; q++)
+        if (*q == c) return 1;
+    return 0;
+}
+static int kb_type(void) {
+    int n = s_kb_typed_n, changed = 0;
+    s_kb_typed_n = 0;
+    int shift = (s_kb_mods & 0x22) != 0;
+    for (int i = 0; i < n; i++) {
+        unsigned k = s_kb_typed[i];
+        char c = 0;
+        if (k >= 0x04 && k <= 0x1D) c = (char)((shift ? 'A' : 'a') + (k - 0x04));
+        else if (k >= 0x1E && k <= 0x27) c = shift ? "!@#$%^&*()"[k - 0x1E] : "1234567890"[k - 0x1E];
+        else if (k == 0x2C) c = ' ';
+        else if (k == 0x2D) c = shift ? '_' : '-';
+        else if (k == 0x2E) c = shift ? '+' : '=';
+        else if (k == 0x33) c = shift ? ':' : ';';
+        else if (k == 0x34) c = shift ? '"' : '\'';
+        else if (k == 0x37) c = shift ? '>' : '.';
+        else if (k == 0x38) c = shift ? '?' : '/';
+        if (c && (c == ' ' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || kb_sym(c))) {
+            if (s_osk_len < OSK_MAX) s_osk_buf[s_osk_len++] = c, s_osk_buf[s_osk_len] = 0;
+            s_osk_upper = 0; /* the on-screen keys go on in small letters */
+            sfx_play(SFX_DECIDE), changed = 1;
+        } else if (k == 0x2A) {
+            sfx_play(SFX_CURSOR), osk_back(), changed = 1;
+        } else if (k == 0x28 || k == 0x58) {
+            s_kb_ignore = (unsigned char)k;
+            sfx_play(SFX_OK), osk_finish(1);
+            return 1;
+        } else if (k == 0x29) {
+            s_kb_ignore = (unsigned char)k;
+            sfx_play(SFX_CANCEL), osk_finish(0);
+            return 1;
+        }
+    }
+    if (changed) opt_draw();
+    return 0;
+}
 /* D-pad moves, X types, Square deletes, Triangle = space, Start = done, Circle = cancel */
 static void osk_input(unsigned pressed) {
     int r = s_opt_sel, n = osk_cols(r);
@@ -5681,8 +5830,7 @@ static void carry_input(unsigned p) {
 static void handle_input(void) {
     static unsigned old_buttons;
     SceCtrlData pad;
-    sce_paf_memset(&pad, 0, sizeof pad);
-    sceCtrlPeekBufferPositive(0, &pad, 1);
+    read_pad(&pad); /* + the keyboard */
     unsigned pressed = pad.buttons & ~old_buttons;
     old_buttons = pad.buttons;
     {   /* idle dim: any button, stick or touch counts; a wake press is swallowed until released */
@@ -5728,6 +5876,7 @@ static void handle_input(void) {
         pressed = (pressed & ~(SCE_CTRL_UP | SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) | panel_repeat(pad.buttons | (stick & sm), pressed | (stick_new & sm));
     }
     if (s_opt_open && s_opt_mode == OPT_NAME) {
+        if (kb_type()) return; /* keyboard typing; Enter / Esc closed the panel */
         osk_input(pressed);
         return;
     }
@@ -6371,8 +6520,7 @@ static void livearea_input(int on_la) {
         return;
     }
     SceCtrlData pad;
-    sce_paf_memset(&pad, 0, sizeof pad);
-    sceCtrlPeekBufferPositive(0, &pad, 1);
+    read_pad(&pad); /* Enter starts the title as X does */
     unsigned pressed = pad.buttons & ~old;
     old = pad.buttons;
     if (++frames < 20) return;
@@ -6889,8 +7037,7 @@ static void frame(void *arg) {
     if (vis && ++vis_frames > 6) {
         if (!armed) {
             SceCtrlData pad;
-            sce_paf_memset(&pad, 0, sizeof pad);
-            sceCtrlPeekBufferPositive(0, &pad, 1);
+            read_pad(&pad); /* a key held from the LiveArea or game is no press either */
             armed = !(pad.buttons & (SCE_CTRL_SELECT | SCE_CTRL_START | SCE_CTRL_UP | SCE_CTRL_RIGHT | SCE_CTRL_DOWN |
                                      SCE_CTRL_LEFT | SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE |
                                      SCE_CTRL_CIRCLE | SCE_CTRL_CROSS | SCE_CTRL_SQUARE));
