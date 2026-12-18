@@ -35,7 +35,7 @@ FEATHER = .44  # user (test 48): the lighter band by the line ended in a hard ed
                # (.55 -> .44), lighter still: s0 .40 -> .28, slit .35, shadow .35.
 
 def gradient(p):  # p: 0..1 across the panel
-    s0, s2 = (12/255, 12/255, 15/255, .28), (6/255, 6/255, 8/255, .65)  # user (0.3.1): right side .95 was "too dark, spooky"
+    s0, s2 = (12/255, 12/255, 15/255, .28), (6/255, 6/255, 8/255, .80)  # user (0.3.1): right side .95 was "too dark, spooky": about 15% lighter
     t = min(p / FEATHER, 1.0)
     g = lerp(s0, s2, t * t * (3 - 2 * t))
     return (g[0] * 4, g[1] * 4, g[2] * 4, g[3])
