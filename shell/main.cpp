@@ -3388,14 +3388,15 @@ static void w_cat_ascii(wchar_t *d, int n, const char *a) {
  * OPT_MOVE (the categories), OPT_CFG (XMB Settings), OPT_HIDDEN (hidden apps) */
 enum { OPT_MENU, OPT_INFO, OPT_MOVE, OPT_CFG, OPT_HIDDEN, OPT_FOLDER, OPT_WAVE, OPT_NAME, OPT_EMU, OPT_UCAT, OPT_UCAT_ITEM, OPT_SELECT, OPT_WAVE_EDIT, OPT_WAVE_RGB, OPT_RESET, OPT_SHOWHIDE, OPT_UCAT_ICON, OPT_UCAT_APPS, OPT_APP_ICON };
 /* OPT_MENU rows depend on what Triangle was pressed on */
-enum { A_START, A_INFO, A_MOVE, A_TO_FOLDER, A_OUT_FOLDER, A_HIDE, A_OPEN, A_RENAME, A_NEW_FOLDER, A_DEL_FOLDER, A_DELETE, A_DEL_CAT, A_LIVEAREA, A_ICON };
+enum { A_START, A_INFO, A_MOVE, A_TO_FOLDER, A_OUT_FOLDER, A_HIDE, A_OPEN, A_RENAME, A_NEW_FOLDER, A_DEL_FOLDER, A_DELETE, A_DEL_CAT, A_LIVEAREA, A_ICON, A_SORT };
 static int s_opt_folder; /* folder the panel is about (Triangle on a folder row), 0 = an app */
 static int menu_actions(int *a) {
     int n = 0;
-    if (s_opt_folder) a[n++] = A_OPEN, a[n++] = A_RENAME, a[n++] = A_NEW_FOLDER, a[n++] = A_DEL_FOLDER;
+    /* Sort (user, 0.3.1): X cycles Recently played / A-Z / Manual, the panel stays */
+    if (s_opt_folder) a[n++] = A_OPEN, a[n++] = A_RENAME, a[n++] = A_NEW_FOLDER, a[n++] = A_DEL_FOLDER, a[n++] = A_SORT;
     else if (s_open_folder) /* 0.3.1 (user): ROMs live in console folders, so Move to and Move to Folder there too */
-        a[n++] = A_START, a[n++] = A_INFO, a[n++] = A_MOVE, a[n++] = A_TO_FOLDER, a[n++] = A_OUT_FOLDER, a[n++] = A_HIDE;
-    else a[n++] = A_START, a[n++] = A_INFO, a[n++] = A_MOVE, a[n++] = A_TO_FOLDER, a[n++] = A_HIDE;
+        a[n++] = A_START, a[n++] = A_INFO, a[n++] = A_MOVE, a[n++] = A_TO_FOLDER, a[n++] = A_OUT_FOLDER, a[n++] = A_HIDE, a[n++] = A_SORT;
+    else a[n++] = A_START, a[n++] = A_INFO, a[n++] = A_MOVE, a[n++] = A_TO_FOLDER, a[n++] = A_HIDE, a[n++] = A_SORT;
     /* X skips the LiveArea (user): Triangle still opens it, games and apps only */
     if (s_la_skip && !s_opt_folder && s_opt_app >= 0 && s_apps[s_opt_app].system == 0) {
         for (int i = n; i > 1; i--) a[i] = a[i - 1];
@@ -3410,7 +3411,7 @@ static int menu_actions(int *a) {
     return n;
 }
 static const wchar_t *const k_action_names[] = {L"Start", L"Information", L"Move to...", L"Move to Folder...", L"Remove from Folder",
-                                                L"Hide", L"Open", L"Rename", L"Create Folder", L"Delete Folder", L"Delete", L"Delete Category", L"Open LiveArea", L"Change Icon..."};
+                                                L"Hide", L"Open", L"Rename", L"Create Folder", L"Delete Folder", L"Delete", L"Delete Category", L"Open LiveArea", L"Change Icon...", L"Sort"};
 /* OPT_FOLDER rows: "Create Folder", then this category's folders */
 static int folder_at(int k) {
     for (int i = 0; i < MAX_FOLDERS; i++)
@@ -3923,6 +3924,10 @@ static void opt_line(int r, wchar_t *line) {
     case OPT_MENU: {
         int acts[12], n = menu_actions(acts);
         if (r < n) w_copy(line, 64, k_action_names[acts[r]]);
+        if (r < n && acts[r] == A_SORT) {
+            w_copy(line, 64, L"Sort:  ");
+            w_cat_ascii(line, 64, s_sort == 2 ? "Manual" : s_sort ? "A-Z" : "Recently played");
+        }
         if (r < n && acts[r] == A_DEL_FOLDER && s_del_armed == s_opt_folder && s_del_row == r && s_opt_sel == r)
             w_copy(line, 64, L"Delete Folder: press again");
         if (r < n && acts[r] == A_DELETE && s_del_app == s_opt_app && s_del_row == r && s_opt_sel == r)
@@ -4876,6 +4881,19 @@ static void opt_apply(void) {
             break;
         case A_INFO: opt_set_mode(OPT_INFO); break;
         case A_ICON: app_icon_open(); break;
+        case A_SORT: { /* the list re-sorts behind the panel; the cursor stays on this entry */
+            int e = app >= 0 ? app : ENTRY_FOLDER(f);
+            sort_set((s_sort + 1) % 3);
+            save_settings();
+            build_lists();
+            short *l = view_list();
+            for (int k = 0, m = view_n(); l && k < m; k++)
+                if (l[k] == e) s_item = k, anim_snap(&s_item_anim, (float)k);
+            s_layout_gen++;
+            opt_draw();
+            xs_log("triangle menu: sort %s", s_sort == 2 ? "manual" : s_sort ? "a-z" : "recently played");
+            break;
+        }
         case A_LIVEAREA:
             opt_close();
             s_la_app = app; /* X on it starts the game, as when X opened it */
