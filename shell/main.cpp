@@ -1409,8 +1409,11 @@ static int rom_core(const char *folder, const char *file) {
 }
 static int s_rom_n;
 static int s_rom_off_skipped;
+static int apps_grow(int cap, int keep);
 static void add_rom(const char *dir, const char *folder, const char *file, int dir_game = 0) {
-    if (s_rom_n >= MAX_ROMS || s_app_count >= s_app_cap - 1) return;
+    if (s_rom_n >= MAX_ROMS) return;
+    if (s_app_count >= s_app_cap - 1 && !apps_grow(s_app_cap + 64, 1)) return; /* room for ROMs as they are found; 1 kept for XMB Settings */
+    if (s_app_count >= s_app_cap - 1) return;
     { /* 0.3.1: <rom>.png beside a ROM is its icon, not a ROM (a PICO-8 cart, .p8.png, is both) */
         int n = sceClibStrnlen(file, 256);
         char x[8];
@@ -1589,33 +1592,47 @@ static int apps_cache_drop(uint32_t key) {
     apps_cache_save(key);
     return 1;
 }
+/* the app table, s_rom_of and s_folder_id at room for cap entries (never
+ * less than now). keep: the apps already listed are copied over (ROMs found
+ * during the scan grow it 64 at a time); else only the two side tables keep
+ * theirs (folders survive a rescan). 0 when there is no room */
+static int apps_grow(int cap, int keep) {
+    if (cap > MAX_APPS) cap = MAX_APPS;
+    if (s_apps && cap <= s_app_cap) return 1;
+    App *na = (App *)sce_paf_malloc(sizeof(App) * cap);
+    short *ro = (short *)sce_paf_malloc(sizeof(short) * cap);
+    uint8_t *fi = (uint8_t *)sce_paf_malloc(cap);
+    if (!na || !ro || !fi) {
+        if (na) sce_paf_free(na);
+        if (ro) sce_paf_free(ro);
+        if (fi) sce_paf_free(fi);
+        xs_log("apps: no heap for room %d (%d KB), kept %d", cap, (int)((sizeof(App) + 3) * cap) >> 10, s_app_cap);
+        return 0; /* the old table stays as it was */
+    }
+    sceClibMemset(ro, 0, sizeof(short) * cap);
+    sceClibMemset(fi, 0, cap);
+    if (s_rom_of) sceClibMemcpy(ro, s_rom_of, sizeof(short) * s_app_cap), sce_paf_free(s_rom_of);
+    if (s_folder_id) sceClibMemcpy(fi, s_folder_id, s_app_cap), sce_paf_free(s_folder_id);
+    if (s_apps) {
+        if (keep) sceClibMemcpy(na, s_apps, sizeof(App) * s_app_count);
+        sce_paf_free(s_apps);
+    }
+    s_apps = na, s_rom_of = ro, s_folder_id = fi, s_app_cap = cap;
+    return 1;
+}
 static void scan_apps(void) {
     uint64_t t0 = now_us();
     s_ux0_dirs = count_dirs("ux0:app");
-    { /* phase 1: room for what is there (+16 for installs before the next rescan), not 448 */
+    { /* room for what is there (+16 for installs before the next rescan); ROMs
+       * add theirs as they are found (was: 360 kept for ROMs whether or not
+       * there were any) */
         if (s_vs0_dirs < 0) s_vs0_dirs = count_dirs("vs0:app");
         int vs0 = s_vs0_dirs;
-        int cap = (s_ux0_dirs > 0 ? s_ux0_dirs : 0) + (vs0 > 0 ? vs0 : 32) + (s_roms_on ? MAX_ROMS : 0) + 1 + 16;
-        if (cap > MAX_APPS) cap = MAX_APPS;
-        if (!s_apps || cap > s_app_cap) {
-            if (s_apps) sce_paf_free(s_apps);
-            s_apps = (App *)sce_paf_malloc(sizeof(App) * cap);
-            short *ro = (short *)sce_paf_malloc(sizeof(short) * cap); /* these two keep what they held: folders survive */
-            uint8_t *fi = (uint8_t *)sce_paf_malloc(cap);
-            if (ro) sceClibMemset(ro, 0, sizeof(short) * cap);
-            if (fi) sceClibMemset(fi, 0, cap);
-            if (ro && s_rom_of) sceClibMemcpy(ro, s_rom_of, sizeof(short) * s_app_cap);
-            if (fi && s_folder_id) sceClibMemcpy(fi, s_folder_id, s_app_cap);
-            if (s_rom_of) sce_paf_free(s_rom_of);
-            if (s_folder_id) sce_paf_free(s_folder_id);
-            s_rom_of = ro, s_folder_id = fi;
-            if (!ro || !fi) {
-                if (s_apps) sce_paf_free(s_apps);
-                s_apps = NULL;
-            }
-            s_app_cap = s_apps ? cap : 0;
-            xs_log("apps: room for %d (%d KB; %d ux0 + %d vs0 folders, limit %d)", s_app_cap, (int)((sizeof(App) + 3) * cap) >> 10, s_ux0_dirs, vs0, MAX_APPS);
-        }
+        int cap = (s_ux0_dirs > 0 ? s_ux0_dirs : 0) + (vs0 > 0 ? vs0 : 32) + 1 + 16;
+        int was = s_app_cap;
+        apps_grow(cap, 0); /* no heap: the old table (if any) stays */
+        if (s_app_cap != was)
+            xs_log("apps: room for %d (%d KB; %d ux0 + %d vs0 folders, limit %d), ROMs add theirs as found", s_app_cap, (int)((sizeof(App) + 3) * s_app_cap) >> 10, s_ux0_dirs, vs0, MAX_APPS);
     }
     if (!s_apps) return;
     s_app_count = 0;
@@ -1639,7 +1656,10 @@ static void scan_apps(void) {
         xs_log("apps: %d scanned from param.sfo, %d ms, saved to apps.bin", s_app_count, (int)((now_us() - t0) / 1000));
     }
     s_apps_key = key;
-    if (s_roms_on) scan_roms();
+    if (s_roms_on) {
+        scan_roms();
+        xs_log("apps: room %d after the ROMs (%d used, %d KB)", s_app_cap, s_app_count + 1, (int)((sizeof(App) + 3) * s_app_cap) >> 10);
+    }
     else if (s_rom_path) { /* phase 1: ROMs turned off - their paths (56 KB) go, no ROM entry is left to use them */
         sce_paf_free(s_rom_path), s_rom_path = NULL, s_rom_n = 0;
         xs_log("roms: off, %d KB of ROM paths freed", (ROM_PATH * MAX_ROMS) >> 10);
