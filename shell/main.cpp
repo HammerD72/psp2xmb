@@ -279,6 +279,10 @@ static const char *cat_name(int c) { return c >= 0 && c < NCAT_FIXED ? k_cat_nam
 #define CAT_ANIM_MS 250  /* category bar, Left/Right */
 #define ITEM_ANIM_MS 200 /* item list, Up/Down and L/R +-5 */
 #define ARRANGE_ANIM_MS 150
+/* at a list's end the list nudges past and springs back: this far, in rows
+ * (categories: in icon steps). User: "the slightest tap"; was 0.14 (~7 px on
+ * the items, 14 on the bar); 0.02 = ~1 px / 2 px. Tune by feel. */
+#define BOUNCE_KICK 0.02f
 static const float k_anim_scale[3] = {1.0f, 0.5f, 0.0f};
 static int s_anim_opt; /* 0 Normal, 1 Quick, 2 Instant */
 #define NAV_MS(ms) ((int)((ms) * k_anim_scale[s_anim_opt]))
@@ -5585,11 +5589,11 @@ static void handle_input(void) {
     if (s_selected != c0 || s_item != i0) sfx_play(SFX_CURSOR); /* at an end: silent, as on the PS3 */
     else if (t - s_bounce_t > 250000) { /* at an end: the list nudges and settles (once per 250 ms when held) */
         s_bounce_t = t;
-        float k = (dir & (SCE_CTRL_DOWN | SCE_CTRL_RIGHT)) ? 0.14f : -0.14f;
+        float k = (dir & (SCE_CTRL_DOWN | SCE_CTRL_RIGHT)) ? BOUNCE_KICK : -BOUNCE_KICK;
         if (dir & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) anim_kick(&s_cat_anim, k, ITEM_ANIM_MS);
         else if (view_n() > 0) anim_kick(&s_item_anim, k, ITEM_ANIM_MS);
         static int logged;
-        if (!logged++) xs_log("bounce at list end");
+        if (!logged++) xs_log("bounce at list end (%d%% of a row: a tap)", (int)(BOUNCE_KICK * 100.0f + 0.5f));
     }
 }
 
@@ -7857,7 +7861,7 @@ static void open_page(void) {
         s_opt_div[k] = s_page->FindChild(id);
         if (s_opt_div[k]) s_opt_div[k]->SetColor(1.0f, 1.0f, 1.0f, 0.0f), divs_found++;
     }
-    xs_log("options panel: %d dividers, selection glow in the colourway's hue (96x24 PNG, 8-18%%); panel texture: smooth gradient from 40%%, line 50%% (rco test 51)", divs_found);
+    xs_log("options panel: %d dividers, selection glow in the colourway's hue (96x24 PNG, 8-18%%); panel texture: smooth gradient from 28%% over 170 px, line 35%% (rco test 52)", divs_found);
     s_opt_glow = s_page->FindChild("xmb_opt_glow");
     if (s_opt_glow) s_opt_glow->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
     xs_log("row glow %s", s_opt_glow ? "found" : "missing (old rco?)");
