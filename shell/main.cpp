@@ -3850,27 +3850,37 @@ static void opt_line(int r, wchar_t *line) {
 
 #define OPT_VISIBLE OPT_ROWS
 static void swatch_draw(void);
-/* the ticker on one panel row: scrolls only the selected row, only when its
- * text is wider than the box (bw); s_tick: rows scrolling now. Called from
- * opt_draw's full pass only (the slide doesn't touch the strings) */
+/* the ticker (user): a panel line longer than its box scrolls across (paf's
+ * own auto scroll, as Sony's lists). Information: every long line; other
+ * lists: the selected one. The text's width settles a frame or more after
+ * SetString, so tick_poll checks again for a few frames after each draw.
+ * s_tick: rows scrolling now. */
 static unsigned s_tick;
-static void tick_row(ui::Text *t, int k, int sel, float bw) {
+static int s_tick_poll, s_tick_n, s_tick_sel = -1;
+static float s_tick_bw;
+static void tick_row(ui::Text *t, int k, int want, float bw) {
     int on = 0;
-    if (sel) {
+    if (want) {
         math::v2 b;
-        on = t->GetBounds(b) >= 0 && b.extract_x() > bw + 1.0f;
+        on = t->GetBounds(b) >= 0 && b.extract_x() >= bw - 0.5f; /* at least the box: cut there */
         static int logged;
-        if (logged < 3) logged++, xs_log("triangle menu: ticker row %d, text %d px in a %d px box: %s", k, (int)b.extract_x(), (int)bw, on ? "scrolls" : "fits");
+        if (logged < 6) logged++, xs_log("triangle menu: ticker row %d, text %d px in a %d px box: %s", k, (int)b.extract_x(), (int)bw, on ? "scrolls" : "fits");
     }
-    if (on) { /* every full draw: SetString just reset the row */
+    if (on && !(s_tick >> k & 1)) {
         int e = t->StartAutoScroll(ui::Text::SCROLL_TYPE_HORIZONTAL);
         static int logged;
-        if (!logged++) xs_log("triangle menu: ticker started 0x%08X", e);
+        if (logged < 3) logged++, xs_log("triangle menu: ticker started on row %d: 0x%08X", k, e);
         s_tick |= 1u << k;
     } else if (!on && (s_tick >> k & 1)) {
         t->StopAutoScroll();
         s_tick &= ~(1u << k);
     }
+}
+static void tick_poll(void) {
+    if (s_tick_poll <= 0 || !s_opt_open) return;
+    s_tick_poll--;
+    for (int k = 0; k < s_tick_n && k < OPT_ROWS; k++)
+        if (s_opt_rows[k]) tick_row(s_opt_rows[k], k, s_opt_mode == OPT_INFO || k == s_tick_sel, s_tick_bw);
 }
 static void opt_draw(void) {
     float a = OPT_SHOWN ? 1.0f : 0.0f;
@@ -3942,6 +3952,7 @@ static void opt_draw(void) {
     int shown = s_opt_mode == OPT_WAVE ? 8 : OPT_VISIBLE; /* Colour: one row per swatch plane */
     if (s_opt_sel < s_opt_top) s_opt_top = s_opt_sel;
     if (s_opt_sel >= s_opt_top + shown) s_opt_top = s_opt_sel - shown + 1;
+    if (!s_opt_place) s_tick_sel = -1;
     for (int k = 0; k < OPT_ROWS; k++) {
         ui::Text *t = s_opt_rows[k];
         if (!t) continue;
@@ -3952,7 +3963,7 @@ static void opt_draw(void) {
             continue;
         }
         if (!OPT_SHOWN || r >= n || k >= shown) {
-            tick_row(t, k, 0, 0.0f);
+            tick_row(t, k, 0, 0.0f); /* hidden: stops */
             t->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
             continue;
         }
@@ -3967,7 +3978,9 @@ static void opt_draw(void) {
         float ind = rx - OPT_RX - s_opt_dx, bw = OPT_TXT_W - ind;
         t->SetSize(bw, 44.0f, 0.0f);
         rx += (bw - 340.0f) * 0.5f;
-        tick_row(t, k, sel, bw);
+        if (s_tick >> k & 1) t->StopAutoScroll(), s_tick &= ~(1u << k); /* the new string starts at its beginning */
+        s_tick_bw = bw;
+        if (sel) s_tick_sel = k;
         t->SetPos(rx, ry, 0.0f); /* fixed X: no shift on focus */
         t->SetColor(1.0f, 1.0f, 1.0f, s_opt_mode == OPT_INFO ? (r == 0 ? 1.0f : 0.8f) : sel ? 1.0f : TXT_SECONDARY);
         if (sel) glow_y = ry, glow_x = OPT_TXT_CX + s_opt_dx;
@@ -3976,6 +3989,7 @@ static void opt_draw(void) {
      * in the Colour / wave editor panels: swatches and sliders there) */
     int divs = s_opt_mode != OPT_WAVE && s_opt_mode != OPT_WAVE_EDIT && s_opt_mode != OPT_WAVE_RGB;
     int rows_shown = n - s_opt_top < shown ? n - s_opt_top : shown;
+    if (!s_opt_place) s_tick_n = rows_shown, s_tick_poll = 8; /* tick_poll: the next 8 frames */
     for (int k = 0; k < OPT_DIVS; k++) {
         if (!s_opt_div[k]) continue;
         s_opt_div[k]->SetPos(OPT_TXT_CX + s_opt_dx, k == 0 ? OPT_TITLE_Y - 18.0f : OPT_ROW_Y(k - 1) - OPT_PITCH * 0.5f, 0.0f);
@@ -6721,6 +6735,7 @@ static void frame(void *arg) {
     update_dim();
     update_clock();
     opt_anim();
+    tick_poll();
     opt_glow_pulse();
     cat_hd_update();
     glow_update();
