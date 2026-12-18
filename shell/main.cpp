@@ -3150,6 +3150,20 @@ static int s_opt_sel, s_opt_app = -1; /* s_opt_open: declared with s_dim */
 static float s_opt_vis, s_opt_dx = OPT_SLIDE;
 static int s_opt_place;
 #define OPT_SHOWN (s_opt_open || s_opt_vis > 0.0f)
+/* F, PS3 proportions (user's 1080p shots, halved): the panel's line at
+ * x 660 (was 580), text 8 px right of it, rows 24 apart (PS3 40 at 1080p,
+ * scaled to our font 19) from the XMB's focus row down, the title up where
+ * the PS3's upper menu sits. Same 420x4 opt_panel.png, shifted 80 px right
+ * (its darkest 80 px leave the screen): no RCO change. */
+#define OPT_BG_X (480.0f - 210.0f + 80.0f)       /* panel centre: line at screen 660 */
+#define OPT_RX (668.0f + 170.0f - 480.0f)        /* 340-wide text box, left edge at screen 668 */
+#define OPT_TXT_CX ((668.0f + 960.0f) / 2.0f - 480.0f) /* the text area: screen 668..960 */
+#define OPT_TXT_W 292.0f
+#define OPT_PITCH 24.0f
+#define OPT_ROW_Y(k) (PS3_Y(550.0f) - (k) * OPT_PITCH) /* row 0: PS3 "Start" */
+#define OPT_TITLE_Y PS3_Y(310.0f)                /* PS3 "Sort By" */
+#define OPT_WAVE_INDENT 28.0f                     /* names right of the colour swatches */
+#define OPT_SWATCH_X (679.0f - 480.0f)
 
 void w_copy(wchar_t *d, int n, const wchar_t *a) {
     int i = 0;
@@ -3695,7 +3709,7 @@ static void opt_line(int r, wchar_t *line) {
         if (r < n && acts[r] == A_DEL_FOLDER && s_del_armed == s_opt_folder && s_del_row == r && s_opt_sel == r)
             w_copy(line, 64, L"Delete Folder: press again");
         if (r < n && acts[r] == A_DELETE && s_del_app == s_opt_app && s_del_row == r && s_opt_sel == r)
-            w_copy(line, 64, L"Delete app and its data? Press again");
+            w_copy(line, 64, L"Again to delete app + data");
         break;
     }
     case OPT_FOLDER:
@@ -3753,12 +3767,12 @@ static void opt_line(int r, wchar_t *line) {
         if (r == 0) w_cat_ascii(line, 64, "Rename");
         if (r == 1) w_cat_ascii(line, 64, "Icon:  "), w_cat_ascii(line, 64, s_ucat_cur < NCAT_FIXED ? "" : s_ucat_icon[s_ucat_cur - NCAT_FIXED] == UCAT_PNG ? "Custom PNG" : cat_name(s_ucat_icon[s_ucat_cur - NCAT_FIXED]));
         if (r == 2) w_cat_ascii(line, 64, "Add / remove apps");
-        if (r == 3) w_cat_ascii(line, 64, s_ucat_del && s_opt_sel == 3 ? "Delete: press again (apps go back)" : "Delete");
+        if (r == 3) w_cat_ascii(line, 64, s_ucat_del && s_opt_sel == 3 ? "Press again: apps go back" : "Delete");
         break;
     case OPT_UCAT_ICON: /* the built-in categories whose icon it can borrow, then its own PNG */
         if (r == UCAT_PNG) {
             char b[48];
-            sceClibSnprintf(b, sizeof b, "Custom PNG (custom/category%d.png)", s_ucat_cur - NCAT_FIXED + 1);
+            sceClibSnprintf(b, sizeof b, "Own PNG (category%d.png)", s_ucat_cur - NCAT_FIXED + 1);
             w_copy(line, 64, L""), w_cat_ascii(line, 64, b);
         } else w_copy(line, 64, L""), w_cat_ascii(line, 64, cat_name(r));
         break;
@@ -3773,7 +3787,7 @@ static void opt_line(int r, wchar_t *line) {
     case OPT_WAVE: w_copy(line, 64, L""), w_cat_ascii(line, 64, wave_preset_name(r)); break;
     case OPT_APP_ICON:
         if (r == 0) w_copy(line, 64, L"Default icon");
-        else if (!s_icon_opt_n) w_copy(line, 64, L"No PNGs in ux0:data/psp2xmb/custom");
+        else if (!s_icon_opt_n) w_copy(line, 64, L"No PNGs in custom folder");
         else if (s_icon_opts && r - 1 < s_icon_opt_n) w_copy(line, 64, L""), w_cat_ascii(line, 64, s_icon_opts[r - 1]);
         break;
     case OPT_EMU: {
@@ -3815,7 +3829,7 @@ static void swatch_draw(void);
 static void opt_draw(void) {
     float a = OPT_SHOWN ? 1.0f : 0.0f;
     if (s_opt_bg) {
-        s_opt_bg->SetPos(480.0f - 210.0f + s_opt_dx, 0.0f, 0.0f); /* 420 wide: right edge on the screen's */
+        s_opt_bg->SetPos(OPT_BG_X + s_opt_dx, 0.0f, 0.0f); /* 420 wide: its right 80 px past the screen's edge (F) */
         /* the texture carries the panel's alpha; RGB x4, tinted to the colorway
          * (the one being previewed while the Colour panel is open) */
         int wp = s_opt_mode == OPT_WAVE ? s_opt_sel : s_wave_preset;
@@ -3830,14 +3844,14 @@ static void opt_draw(void) {
         m = m > c[2] ? m : c[2];
         for (int i = 0; i < 3; i++) s_opt_tint[i] = m > 0.0f ? 0.55f + 0.45f * c[i] / m : 1.0f;
     }
-    if (s_opt_title && s_opt_place) s_opt_title->SetPos(480.0f - 190.0f + 340.0f * 0.15f / 2.0f + s_opt_dx, 200.0f, 0.0f);
+    if (s_opt_title && s_opt_place) s_opt_title->SetPos(OPT_RX + 340.0f * 0.15f / 2.0f + s_opt_dx, OPT_TITLE_Y, 0.0f);
     else if (s_opt_title) {
         static const wchar_t *const titles[7] = {L"Options", L"Information", L"Move to", L"XMB Settings", L"Hidden apps", L"Move to Folder", L"Colour"};
         /* scaled 1.15 about its centre (340 wide): moved right by the growth so
          * its left edge lines up with the rows' */
-        s_opt_title->SetPos(480.0f - 190.0f + 340.0f * 0.15f / 2.0f + s_opt_dx, 200.0f, 0.0f);
+        s_opt_title->SetPos(OPT_RX + 340.0f * 0.15f / 2.0f + s_opt_dx, OPT_TITLE_Y, 0.0f);
         static int title_logged;
-        if (!title_logged++) xs_log("options panel: title aligned with the rows (+%d px)", (int)(340.0f * 0.15f / 2.0f + 0.5f));
+        if (!title_logged++) xs_log("triangle menu: PS3 layout, line at x 660, text at 668, rows %d px apart from y %d", (int)OPT_PITCH, (int)(272.0f - OPT_ROW_Y(0)));
         s_opt_title->SetColor(1.0f, 1.0f, 1.0f, a); /* header: pure white, a little larger */
         s_opt_title->SetScale(1.15f, 1.15f, 1.0f);
         if (s_opt_mode == OPT_NAME) {
@@ -3886,7 +3900,7 @@ static void opt_draw(void) {
         ui::Text *t = s_opt_rows[k];
         if (!t) continue;
         int r = s_opt_top + k;
-        float rx = 480.0f - 190.0f + (s_opt_mode == OPT_WAVE || s_opt_mode == OPT_WAVE_EDIT ? 44.0f : 0.0f) + s_opt_dx, ry = 140.0f - k * 40.0f;
+        float rx = OPT_RX + (s_opt_mode == OPT_WAVE || s_opt_mode == OPT_WAVE_EDIT ? OPT_WAVE_INDENT : 0.0f) + s_opt_dx, ry = OPT_ROW_Y(k);
         if (s_opt_place) { /* sliding: strings and colours stay as they are */
             t->SetPos(rx, ry, 0.0f);
             continue;
@@ -3902,7 +3916,7 @@ static void opt_draw(void) {
         int sel = s_opt_mode != OPT_INFO && r == s_opt_sel;
         t->SetPos(rx, ry, 0.0f); /* fixed X: no shift on focus */
         t->SetColor(1.0f, 1.0f, 1.0f, s_opt_mode == OPT_INFO ? (r == 0 ? 1.0f : 0.8f) : sel ? 1.0f : TXT_SECONDARY);
-        if (sel) glow_y = ry, glow_x = rx;
+        if (sel) glow_y = ry, glow_x = OPT_TXT_CX + s_opt_dx;
     }
     /* dividers: a line under the title, hairlines between the rows shown (not
      * in the Colour / wave editor panels: swatches and sliders there) */
@@ -3910,8 +3924,9 @@ static void opt_draw(void) {
     int rows_shown = n - s_opt_top < shown ? n - s_opt_top : shown;
     for (int k = 0; k < OPT_DIVS; k++) {
         if (!s_opt_div[k]) continue;
-        s_opt_div[k]->SetPos(480.0f - 190.0f + s_opt_dx, k == 0 ? 170.0f : 140.0f - (k - 1) * 40.0f - 20.0f, 0.0f);
+        s_opt_div[k]->SetPos(OPT_TXT_CX + s_opt_dx, k == 0 ? OPT_TITLE_Y - 18.0f : OPT_ROW_Y(k - 1) - OPT_PITCH * 0.5f, 0.0f);
         if (s_opt_place) continue;
+        s_opt_div[k]->SetScale(OPT_TXT_W / 330.0f, 1.0f, 1.0f); /* 330 wide in the RCO */
         float da = !OPT_SHOWN ? 0.0f : k == 0 ? 0.30f : divs && k < rows_shown ? 0.08f : 0.0f;
         s_opt_div[k]->SetColor(1.0f, 1.0f, 1.0f, da);
     }
@@ -3923,6 +3938,7 @@ static void opt_draw(void) {
     s_opt_glow_y = OPT_SHOWN ? glow_y : -1000.0f;
     s_opt_glow_x = glow_x - s_opt_dx;
     if (s_opt_glow) {
+        s_opt_glow->SetScale(OPT_TXT_W / 360.0f, 0.6f, 1.0f); /* 360x44 in the RCO: the text area, one 24 px row */
         if (s_opt_glow_y > -999.0f) s_opt_glow->SetPos(glow_x, glow_y, 0.0f);
         else s_opt_glow->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
     }
@@ -3933,8 +3949,8 @@ static void opt_draw(void) {
 static ui::Widget *s_swatch[8], *s_swatch_sel;
 /* Custom wave editor: PS3 slider bars, one per slider row on screen */
 #define SLIDERS 10 /* every row on screen can be one */
-#define SL_L (480.0f - 180.0f + s_opt_dx) /* track's left end, 140 wide, right of the names (+ the slide) */
-#define SL_W 140.0f
+#define SL_L (840.0f - 480.0f + s_opt_dx) /* track's left end (screen 840), right of the names (+ the slide) */
+#define SL_W 110.0f /* F: was 140 (the RCO's track width; scaled) */
 static ui::Widget *s_sl_track[SLIDERS], *s_sl_fill[SLIDERS], *s_sl_knob[SLIDERS];
 static uint8_t *wedit_val(int r) { /* the value a row edits, or NULL (a colour row) */
     if (!s_wavec || s_wedit < 0) return NULL;
@@ -3952,14 +3968,15 @@ static void slider_draw(void) {
         int r = s_opt_top + k;
         uint8_t *v = r < opt_count() ? wedit_val(r) : NULL;
         if (!v || !s_sl_track[used] || !s_sl_fill[used] || !s_sl_knob[used]) continue;
-        float f = *v / 255.0f, y = 140.0f - k * 40.0f, a = r == s_opt_sel ? 1.0f : 0.6f;
+        float f = *v / 255.0f, y = OPT_ROW_Y(k), a = r == s_opt_sel ? 1.0f : 0.6f;
         float c[3] = {1.0f, 1.0f, 1.0f};
         int ch = s_opt_mode == OPT_WAVE_RGB ? r : s_opt_mode == OPT_WAVE_EDIT && r < 9 ? r % 3 : -1;
         if (ch >= 0) /* the channel's own colour, softened */
             for (int i = 0; i < 3; i++) c[i] = i == ch ? 1.0f : 0.35f;
+        s_sl_track[used]->SetScale(SL_W / 140.0f, 1.0f, 1.0f);
         s_sl_track[used]->SetPos(SL_L + SL_W * 0.5f, y, 0.0f);
         s_sl_track[used]->SetColor(1.0f, 1.0f, 1.0f, 0.22f * a);
-        s_sl_fill[used]->SetScale(f > 0.004f ? f : 0.004f, 1.0f, 1.0f);
+        s_sl_fill[used]->SetScale((f > 0.004f ? f : 0.004f) * SL_W / 140.0f, 1.0f, 1.0f);
         s_sl_fill[used]->SetPos(SL_L + SL_W * f * 0.5f, y, 0.0f);
         s_sl_fill[used]->SetColor(c[0], c[1], c[2], 0.9f * a);
         s_sl_knob[used]->SetPos(SL_L + SL_W * f, y, 0.0f);
@@ -3984,13 +4001,14 @@ static void swatch_draw(void) {
             }
             float v[3]; /* as the wave shows it: Saturation applied (user) */
             wave_custom_rgb(s_wedit, r / 3, v);
-            float y = 140.0f - k * 40.0f;
-            s_swatch[k]->SetPos(480.0f - 345.0f + s_opt_dx, y, 0.0f);
+            float y = OPT_ROW_Y(k);
+            s_swatch[k]->SetScale(0.8f, 0.8f, 1.0f); /* 28 -> 22 px: rows are 24 apart */
+            s_swatch[k]->SetPos(OPT_SWATCH_X + s_opt_dx, y, 0.0f);
             s_swatch[k]->SetColor(v[0], v[1], v[2], 1.0f);
-            if (s_swatch_sel && r == s_opt_sel - s_opt_sel % 3) s_swatch_sel->SetPos(480.0f - 345.0f + s_opt_dx, y, 0.0f);
+            if (s_swatch_sel && r == s_opt_sel - s_opt_sel % 3) s_swatch_sel->SetPos(OPT_SWATCH_X + s_opt_dx, y, 0.0f);
         }
         if (s_swatch_sel) /* ring on the colour being changed */
-            s_swatch_sel->SetColor(1.0f, 1.0f, 1.0f, s_opt_sel < 9 && s_opt_sel - s_opt_sel % 3 >= s_opt_top ? 1.0f : 0.0f);
+            s_swatch_sel->SetScale(0.8f, 0.8f, 1.0f), s_swatch_sel->SetColor(1.0f, 1.0f, 1.0f, s_opt_sel < 9 && s_opt_sel - s_opt_sel % 3 >= s_opt_top ? 1.0f : 0.0f);
         return;
     }
     int on = OPT_SHOWN && s_opt_mode == OPT_WAVE;
@@ -4003,12 +4021,13 @@ static void swatch_draw(void) {
         }
         float c[3];
         wave_preset_rgb(r, c);
-        float y = 140.0f - k * 40.0f;
-        s_swatch[k]->SetPos(480.0f - 345.0f + s_opt_dx, y, 0.0f);
+        float y = OPT_ROW_Y(k);
+        s_swatch[k]->SetScale(0.8f, 0.8f, 1.0f);
+        s_swatch[k]->SetPos(OPT_SWATCH_X + s_opt_dx, y, 0.0f);
         s_swatch[k]->SetColor(c[0], c[1], c[2], 1.0f);
-        if (s_swatch_sel && r == s_opt_sel) s_swatch_sel->SetPos(480.0f - 345.0f + s_opt_dx, y, 0.0f);
+        if (s_swatch_sel && r == s_opt_sel) s_swatch_sel->SetPos(OPT_SWATCH_X + s_opt_dx, y, 0.0f);
     }
-    if (s_swatch_sel) s_swatch_sel->SetColor(1.0f, 1.0f, 1.0f, on ? 1.0f : 0.0f);
+    if (s_swatch_sel) s_swatch_sel->SetScale(0.8f, 0.8f, 1.0f), s_swatch_sel->SetColor(1.0f, 1.0f, 1.0f, on ? 1.0f : 0.0f);
 }
 
 /* every panel widget's meta alpha (B: the fade) */
