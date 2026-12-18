@@ -73,7 +73,7 @@ static volatile int s_log_len, s_log_lock, s_log_dropped;
 static int s_log_verbose;
 static int log_important(const char *l) {
     static const char *const k[] = {"fail", "error", "crash", "cannot", "missing", "not loaded", "disabled",
-                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "storage:", "system info:"};
+                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "console icons:", "storage:", "system info:"};
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
         if (sceClibStrstr(l, k[i])) return 1;
     return 0;
@@ -465,7 +465,7 @@ static void cat_hd_update(void);
 static void glow_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
 #define CFG_ROWS 28 /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
-#define ROM_CONSOLES 30 /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
+#define ROM_CONSOLES 34 /* +ScummVM, PICO-8, RPG Maker, Flash (0.3.1) */ /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
 #define EMU_LEN 24 /* "@mednafen_pce_fast" (Emu4Vita++ core) + NUL */
 /* with ROMs shown, one "<console> emulator" row per console follows */
 static int cfg_rows(void);
@@ -1016,8 +1016,8 @@ struct RomCore { const char *name; const char *cores; const char *words; const c
 static const RomCore k_cores[] = {
     {"NES", "fceumm nestopia quicknes", "nes fc famicom nintendonintendoentertainment nintendoentertainmentsystem .nes .fds .unf", "nes", ""},
     {"SNES", "snes9x2005 snes9x2010 snes9x2002 snes9x", "snes sfc superfamicom supernintendo .smc .sfc .swc .fig", "snes9x snes", ""},
-    {"Game Boy", "gambatte mgba tgbdual", "gb gbc gameboy gameboycolor .gb .gbc .dmg", "gambatte", ""},
-    {"Game Boy Advance", "mgba gpsp vba_next", "gba advance gameboyadvance .gba", "mgba gpsp", ""},
+    {"Game Boy", "gambatte mgba tgbdual", "gb gbc gameboy gameboycolor .gb .gbc .dmg", "gambatte", "GBAD00001"},
+    {"Game Boy Advance", "mgba gpsp vba_next", "gba advance gameboyadvance .gba", "mgba gpsp", "GBAD00001"}, /* VitAdhoc (0.3.1) */
     {"Mega Drive", "genesis_plus_gx picodrive", "genesis megadrive md sega .md .gen .smd", "picodrive genesis", ""},
     {"PlayStation", "pcsx_rearmed", "psx ps1 playstation .cue .pbp .chd .m3u", "pcsx", ""},
     {"PC Engine", "mednafen_pce_fast mednafen_supergrafx", "pce pcengine turbografx tg16 supergrafx .pce .sgx", "pce", ""},
@@ -1045,7 +1045,23 @@ static const RomCore k_cores[] = {
     {"Vectrex", "vecx", "vectrex .vec", "", ""},
     {"Neo Geo", "fbalpha2012_neogeo fbneo", "neogeo", "", ""},
     {"Nintendo 3DS", "", "3ds nintendo3ds .3ds .cci", "azahar citra", "AZAHARPSV"},
+    /* 0.3.1, from RetroFlow's launchers: offered only when the app is installed.
+     * ScummVM and RPG Maker games are folders, not files (rom_dir_console) */
+    {"ScummVM", "scummvm", "scummvm scumm", "scummvm", "VSCU00001"},
+    {"PICO-8", "fake08", "pico8 pico .p8", "fake08 pico", "FAKE00008"},
+    {"RPG Maker", "", "rpgmaker easyrpg", "easyrpg", "EASYRPG01"},
+    {"Flash", "", "flash swf ruffle .swf", "ruffle flash", "RUFFLEVIT"},
 };
+/* how each standalone emulator takes the game (RetroFlow): most &param=,
+ * ScummVM &path=, EasyRPG &project-path= */
+static const char *emu_param_key(const char *tid) {
+    if (!sceClibStrncmp(tid, "VSCU00001", 9)) return "path";
+    if (!sceClibStrncmp(tid, "EASYRPG01", 9)) return "project-path";
+    return "param";
+}
+static int rom_dir_console(int c) { /* its games are folders */
+    return c >= 0 && (!sceClibStrncmp(k_cores[c].name, "ScummVM", 8) || !sceClibStrncmp(k_cores[c].name, "RPG Maker", 10));
+}
 /* Emu4Vita++ (EMU4VPLUS) cores, as RetroFlow names them without "eboot_" */
 static const char k_emu4_cores[] = " atari800 bluemsx chimerasnes dosbox_pure fba_lite fbalpha2012 fbneo fceumm fmsx fuse gambatte genesis_plus_gx gpsp handy mame2000 mame2003 mame2003_plus mednafen_lynx mednafen_ngp mednafen_pce_fast mednafen_supafaust mednafen_supergrafx mednafen_wswan mgba nestopia pcsx_rearmed picodrive prosystem snes9x snes9x2005_plus stella2014 tgbdual uae4arm vba_next vecx vice ";
 static int s_rom_seen[ROM_CONSOLES]; /* ROMs found per console this scan (Off ones too): which rows Settings shows */
@@ -1143,13 +1159,15 @@ static uint64_t s_drv_size[NDRV][2]; /* total, free; 0 total = not there (96 B) 
 static void storage_read(void) {
     int shown = 0;
     for (int d = 0; d < NDRV; d++) {
-        uint64_t info[4] = {0, 0, 0, 0}; /* SceIoDevInfo: max_size, free_size, cluster, unk */
-        int r = sceIoDevctl(k_drv[d][0], 0x3001, NULL, 0, info, sizeof info);
+        /* SceIoDevInfo is exactly 0x18 bytes (max_size, free_size, cluster, unk);
+         * 0.3.0 passed 32 and every drive failed on hardware */
+        uint64_t info[3] = {0, 0, 0};
+        int r = sceIoDevctl(k_drv[d][0], 0x3001, NULL, 0, info, 0x18);
         s_drv_size[d][0] = r >= 0 ? info[0] : 0;
         s_drv_size[d][1] = r >= 0 ? info[1] : 0;
         shown += s_drv_size[d][0] > 0;
-        xs_log("storage: %s %s, %u MB free of %u MB", k_drv[d][0], r >= 0 ? "ok" : "not there", (unsigned)(info[1] >> 20),
-               (unsigned)(info[0] >> 20));
+        xs_log("storage: %s %s (0x%08X), %u MB free of %u MB (24-byte devinfo)", k_drv[d][0], r >= 0 ? "ok" : "not there",
+               (unsigned)r, (unsigned)(info[1] >> 20), (unsigned)(info[0] >> 20));
     }
     xs_log("storage: %d drives listed, read once on open", shown);
 }
@@ -1391,8 +1409,17 @@ static int rom_core(const char *folder, const char *file) {
 }
 static int s_rom_n;
 static int s_rom_off_skipped;
-static void add_rom(const char *dir, const char *folder, const char *file) {
+static void add_rom(const char *dir, const char *folder, const char *file, int dir_game = 0) {
     if (s_rom_n >= MAX_ROMS || s_app_count >= s_app_cap - 1) return;
+    { /* 0.3.1: <rom>.png beside a ROM is its icon, not a ROM (a PICO-8 cart, .p8.png, is both) */
+        int n = sceClibStrnlen(file, 256);
+        char x[8];
+        lower_copy(x, sizeof x, n > 4 ? file + n - 4 : file);
+        if (!dir_game && !sceClibStrncmp(x, ".png", 5)) {
+            lower_copy(x, sizeof x, n > 7 ? file + n - 7 : file);
+            if (sceClibStrncmp(x, ".p8.png", 8)) return;
+        }
+    }
     int core = rom_core(folder, file);
     if (core < 0) return;
     s_rom_seen[core]++;
@@ -1411,8 +1438,11 @@ static void add_rom(const char *dir, const char *folder, const char *file) {
     sceClibSnprintf(a->id, sizeof a->id, "R%08X", h);
     int t = 0;
     for (; file[t] && t < 63; t++) a->title[t] = (unsigned char)file[t];
-    while (t > 0 && a->title[t] != '.') t--; /* no extension */
-    a->title[t > 0 ? t : 63] = 0;
+    if (!dir_game) {
+        while (t > 0 && a->title[t] != '.') t--; /* no extension */
+        a->title[t > 0 ? t : 63] = 0;
+    } else
+        a->title[t] = 0; /* a game folder (ScummVM, RPG Maker): its whole name */
     w_copy(a->stitle, 64, a->title);
     a->system = 3;
     a->cat = 7; /* Emulators */
@@ -1423,10 +1453,9 @@ static void add_rom(const char *dir, const char *folder, const char *file) {
 static void scan_roms(void) {
     s_rom_n = 0;
     SceIoStat st;
-    if (sceIoGetstat("ux0:app/RETROVITA/eboot.bin", &st) < 0) {
-        xs_log("roms: RetroArch (RETROVITA) not installed, not listing");
-        return;
-    }
+    if (sceIoGetstat("ux0:app/RETROVITA/eboot.bin", &st) < 0) /* 0.3.1: standalone emulators (ScummVM, Flash...) list ROMs without it */
+        xs_log("roms: RetroArch (RETROVITA) not installed, standalone emulators only");
+    xs_log("roms: %d consoles known (0.3.1: ScummVM, PICO-8, RPG Maker, Flash; VitAdhoc for GB/GBA)", NCORES);
     if (!s_rom_path) s_rom_path = (char (*)[ROM_PATH])sce_paf_malloc(ROM_PATH * MAX_ROMS);
     if (!s_rom_path) return;
     SceUID d = sceIoDopen("ux0:roms");
@@ -1468,13 +1497,14 @@ static void scan_roms(void) {
         SceUID d2 = sceIoDopen(sub);
         if (d2 < 0) continue;
         SceIoDirent f;
+        int dirs = rom_dir_console(c);
         while (sceIoDread(d2, &f) > 0)
-            if (f.d_name[0] != '.' && !SCE_S_ISDIR(f.d_stat.st_mode)) {
+            if (f.d_name[0] != '.' && !SCE_S_ISDIR(f.d_stat.st_mode) == !dirs) { /* ScummVM / RPG Maker: the game folders */
                 if (s_rom_n >= cap) { /* p32: counting the rest took the scan to 11 s */
                     capped++;
                     break;
                 }
-                add_rom(sub, e.d_name, f.d_name);
+                add_rom(sub, e.d_name, f.d_name, dirs);
             }
         sceIoDclose(d2);
     }
@@ -2102,7 +2132,45 @@ static void list_meta(float m, float label) {
     if (s_empty) s_empty->SetMetaAlpha(m);
     if (s_label) s_label->SetMetaAlpha(label);
 }
+/* console folder icons (0.3.1): con_<n>.png from the cache, loaded when a
+ * console folder's row is bound, 8 at most (16 KB each, own pool), all let go
+ * once Emulators isn't selected */
+static char s_con_ok[ROM_CONSOLES]; /* con_<n>.png is in the cache (cache thread sets it) */
+static intrusive_ptr<graph::Surface> *s_con_tex;
+static int s_con_n;
+static int console_folder(int id);
+static intrusive_ptr<graph::Surface> load_png_file(const char *path);
+static intrusive_ptr<graph::Surface> *con_tex(int id) {
+    if (s_selected != CAT_EMULATORS || !console_folder(id)) return NULL;
+    int c = 0;
+    while (c < NCORES && sceClibStrncmp(s_folder_name[id - 1], k_cores[c].name, FOLDER_NAME)) c++;
+    if (c >= NCORES || !s_con_ok[c]) return NULL;
+    if (!s_con_tex) {
+        s_con_tex = (intrusive_ptr<graph::Surface> *)sce_paf_malloc(sizeof *s_con_tex * ROM_CONSOLES);
+        if (!s_con_tex) return NULL;
+        sce_paf_memset(s_con_tex, 0, sizeof *s_con_tex * ROM_CONSOLES);
+    }
+    if (!s_con_tex[c].get()) {
+        if (s_con_n >= 8) return NULL;
+        char p[48];
+        sceClibSnprintf(p, sizeof p, CACHE_DIR "con_%d.png", c);
+        s_con_tex[c] = load_png_file(p);
+        if (!s_con_tex[c].get()) {
+            s_con_ok[c] = 0;
+            xs_log("console icons: %s did not load, folder icon", p);
+            return NULL;
+        }
+        if (!s_con_n++) xs_log("console icons: %s on its folder row (%d x %d)", k_cores[c].name, s_con_tex[c]->GetWidth(), s_con_tex[c]->GetHeight());
+    }
+    return &s_con_tex[c];
+}
+static void con_release(void) {
+    if (!s_con_n || !s_con_tex) return;
+    for (int c = 0; c < ROM_CONSOLES; c++) s_con_tex[c] = intrusive_ptr<graph::Surface>();
+    s_con_n = 0;
+}
 static void layout_items(void) {
+    if (s_selected != CAT_EMULATORS) con_release();
     static int bound[ITEM_SLOTS];
     static char icon_ok[ITEM_SLOTS]; /* the row shows its own app's icon */
     static uint64_t fade_t[ITEM_SLOTS]; /* PS3: a freshly read icon fades in over 150 ms */
@@ -2377,7 +2445,9 @@ static void layout_items(void) {
                 w[q] = 0;
                 if (t) t->SetString(paf::wstring(w));
                 if (s_folder_tex && !s_folder_tex->get() && s_crumb_icon) s_crumb_icon->GetTexture(*s_folder_tex); /* loaded late? */
-                if (ic && s_folder_tex && s_folder_tex->get()) ic->SetTexture(*folder_tex());
+                intrusive_ptr<graph::Surface> *ct = ic ? con_tex(i - MAX_APPS) : NULL;
+                if (ct) ic->SetTexture(*ct); /* a console folder's own icon */
+                else if (ic && s_folder_tex && s_folder_tex->get()) ic->SetTexture(*folder_tex());
                 else if (ic && s_cat[s_selected]) { /* no folder art: the category's icon, never a stale game icon */
                     intrusive_ptr<graph::Surface> c;
                     s_cat[s_selected]->GetTexture(c);
@@ -2597,7 +2667,7 @@ static void launch_app(int app, int direct) {
                 n += sceClibSnprintf(u + n, sizeof u - n, "&rom=");
                 uri_encode(u + n, sizeof u - n, s_rom_path[k]);
             } else
-                sceClibSnprintf(u, sizeof u, "psgm:play?titleid=%.9s&param=%s", tid, s_rom_path[k]);
+                sceClibSnprintf(u, sizeof u, "psgm:play?titleid=%.9s&%s=%s", tid, emu_param_key(tid), s_rom_path[k]);
             /* suspended, it would only resume and drop the game: closed first */
             if (s_running_app >= 0 && !sceClibStrncmp(s_apps[s_running_app].id, tid, 9)) {
                 int d = sceAppMgrDestroyOtherApp();
@@ -2739,8 +2809,13 @@ static void rom_folders(void) {
         if (s_apps[i].system == 3 && console_folder(s_folder_id[i]) &&
             sceClibStrncmp(s_folder_name[s_folder_id[i] - 1], k_cores[s_rom_core[s_rom_of[i]]].name, FOLDER_NAME))
             s_folder_id[i] = 0, refiled++;
+    int kept = 0;
     for (int i = 0; i < s_app_count; i++) {
         if (s_apps[i].system != 3 || s_folder_id[i]) continue;
+        if (s_apps[i].user_cat >= 0) { /* 0.3.1: you moved it (Move to / Remove from Folder): it stays */
+            kept++;
+            continue;
+        }
         const char *name = k_cores[s_rom_core[s_rom_of[i]]].name;
         int id = 0;
         for (int k = 0; k < MAX_FOLDERS && !id; k++)
@@ -2754,7 +2829,8 @@ static void rom_folders(void) {
         for (int i = 0; i < s_app_count && !n; i++) n = s_folder_id[i] == k;
         if (!n) s_folder_name[k - 1][0] = 0, dropped++;
     }
-    if (made || refiled || dropped) xs_log("roms: %d console folders made, %d ROMs re-filed, %d empty console folders removed", made, refiled, dropped);
+    if (made || refiled || dropped || kept)
+        xs_log("roms: %d console folders made, %d ROMs re-filed, %d empty console folders removed, %d moved by you kept out", made, refiled, dropped, kept);
     if (s_roms_on) return;
     /* ROMs off: their console folders go when empty */
     for (int k = 0; k < MAX_FOLDERS; k++) {
@@ -3312,13 +3388,15 @@ static void w_cat_ascii(wchar_t *d, int n, const char *a) {
  * OPT_MOVE (the categories), OPT_CFG (XMB Settings), OPT_HIDDEN (hidden apps) */
 enum { OPT_MENU, OPT_INFO, OPT_MOVE, OPT_CFG, OPT_HIDDEN, OPT_FOLDER, OPT_WAVE, OPT_NAME, OPT_EMU, OPT_UCAT, OPT_UCAT_ITEM, OPT_SELECT, OPT_WAVE_EDIT, OPT_WAVE_RGB, OPT_RESET, OPT_SHOWHIDE, OPT_UCAT_ICON, OPT_UCAT_APPS, OPT_APP_ICON };
 /* OPT_MENU rows depend on what Triangle was pressed on */
-enum { A_START, A_INFO, A_MOVE, A_TO_FOLDER, A_OUT_FOLDER, A_HIDE, A_OPEN, A_RENAME, A_NEW_FOLDER, A_DEL_FOLDER, A_DELETE, A_DEL_CAT, A_LIVEAREA, A_ICON };
+enum { A_START, A_INFO, A_MOVE, A_TO_FOLDER, A_OUT_FOLDER, A_HIDE, A_OPEN, A_RENAME, A_NEW_FOLDER, A_DEL_FOLDER, A_DELETE, A_DEL_CAT, A_LIVEAREA, A_ICON, A_SORT };
 static int s_opt_folder; /* folder the panel is about (Triangle on a folder row), 0 = an app */
 static int menu_actions(int *a) {
     int n = 0;
-    if (s_opt_folder) a[n++] = A_OPEN, a[n++] = A_RENAME, a[n++] = A_NEW_FOLDER, a[n++] = A_DEL_FOLDER;
-    else if (s_open_folder) a[n++] = A_START, a[n++] = A_INFO, a[n++] = A_OUT_FOLDER, a[n++] = A_HIDE;
-    else a[n++] = A_START, a[n++] = A_INFO, a[n++] = A_MOVE, a[n++] = A_TO_FOLDER, a[n++] = A_HIDE;
+    /* Sort (user, 0.3.1): X cycles Recently played / A-Z / Manual, the panel stays */
+    if (s_opt_folder) a[n++] = A_OPEN, a[n++] = A_RENAME, a[n++] = A_NEW_FOLDER, a[n++] = A_DEL_FOLDER, a[n++] = A_SORT;
+    else if (s_open_folder) /* 0.3.1 (user): ROMs live in console folders, so Move to and Move to Folder there too */
+        a[n++] = A_START, a[n++] = A_INFO, a[n++] = A_MOVE, a[n++] = A_TO_FOLDER, a[n++] = A_OUT_FOLDER, a[n++] = A_HIDE, a[n++] = A_SORT;
+    else a[n++] = A_START, a[n++] = A_INFO, a[n++] = A_MOVE, a[n++] = A_TO_FOLDER, a[n++] = A_HIDE, a[n++] = A_SORT;
     /* X skips the LiveArea (user): Triangle still opens it, games and apps only */
     if (s_la_skip && !s_opt_folder && s_opt_app >= 0 && s_apps[s_opt_app].system == 0) {
         for (int i = n; i > 1; i--) a[i] = a[i - 1];
@@ -3333,7 +3411,7 @@ static int menu_actions(int *a) {
     return n;
 }
 static const wchar_t *const k_action_names[] = {L"Start", L"Information", L"Move to...", L"Move to Folder...", L"Remove from Folder",
-                                                L"Hide", L"Open", L"Rename", L"Create Folder", L"Delete Folder", L"Delete", L"Delete Category", L"Open LiveArea", L"Change Icon..."};
+                                                L"Hide", L"Open", L"Rename", L"Create Folder", L"Delete Folder", L"Delete", L"Delete Category", L"Open LiveArea", L"Change Icon...", L"Sort"};
 /* OPT_FOLDER rows: "Create Folder", then this category's folders */
 static int folder_at(int k) {
     for (int i = 0; i < MAX_FOLDERS; i++)
@@ -3846,6 +3924,10 @@ static void opt_line(int r, wchar_t *line) {
     case OPT_MENU: {
         int acts[12], n = menu_actions(acts);
         if (r < n) w_copy(line, 64, k_action_names[acts[r]]);
+        if (r < n && acts[r] == A_SORT) {
+            w_copy(line, 64, L"Sort:  ");
+            w_cat_ascii(line, 64, s_sort == 2 ? "Manual" : s_sort ? "A-Z" : "Recently played");
+        }
         if (r < n && acts[r] == A_DEL_FOLDER && s_del_armed == s_opt_folder && s_del_row == r && s_opt_sel == r)
             w_copy(line, 64, L"Delete Folder: press again");
         if (r < n && acts[r] == A_DELETE && s_del_app == s_opt_app && s_del_row == r && s_opt_sel == r)
@@ -4799,6 +4881,19 @@ static void opt_apply(void) {
             break;
         case A_INFO: opt_set_mode(OPT_INFO); break;
         case A_ICON: app_icon_open(); break;
+        case A_SORT: { /* the list re-sorts behind the panel; the cursor stays on this entry */
+            int e = app >= 0 ? app : ENTRY_FOLDER(f);
+            sort_set((s_sort + 1) % 3);
+            save_settings();
+            build_lists();
+            short *l = view_list();
+            for (int k = 0, m = view_n(); l && k < m; k++)
+                if (l[k] == e) s_item = k, anim_snap(&s_item_anim, (float)k);
+            s_layout_gen++;
+            opt_draw();
+            xs_log("triangle menu: sort %s", s_sort == 2 ? "manual" : s_sort ? "a-z" : "recently played");
+            break;
+        }
         case A_LIVEAREA:
             opt_close();
             s_la_app = app; /* X on it starts the game, as when X opened it */
@@ -4815,6 +4910,8 @@ static void opt_apply(void) {
         case A_DEL_CAT: ucat_item_open(s_selected, 1); break;
         case A_OUT_FOLDER:
             folder_assign(app, 0);
+            if (s_apps[app].system == 3 && s_apps[app].user_cat < 0) /* a ROM: stays out (rom_folders files only unplaced ones) */
+                s_apps[app].user_cat = s_apps[app].cat, save_user_cats();
             lists_changed();
             xs_log("%s out of its folder", s_apps[app].id);
             opt_close();
@@ -4889,6 +4986,9 @@ static void opt_apply(void) {
     case OPT_MOVE:
         r = move_cat_at(r);
         if (app >= 0 && r >= 0 && r < NCAT && s_apps[app].cat != r) {
+            int was = s_folder_id[app];
+            if (was) folder_assign(app, 0); /* from inside a folder: out of it, into the category */
+            if (was) xs_log("move: %s out of folder %d first", s_apps[app].id, was);
             s_apps[app].cat = (char)r;
             s_apps[app].user_cat = (char)r;
             save_user_cats();
@@ -7726,12 +7826,113 @@ static void sys_icon_copy(int i, const char *path, const char *name) {
     if (!logged++) xs_log("icons: Sony apps use their PS3 PNG (%s -> %s, %u bytes%s%s)", path, to, (unsigned)st.st_size, b ? ", copied" : "", s_apps[i].icon_failed ? ", copy failed" : "");
     s_cache_gen++;
 }
+/* 0.3.1, per-ROM icons (user): <rom name>.png beside the ROM (a game
+ * folder: <folder>.png beside it). Every boot, on this thread, after the XMB
+ * is up: one stat per ROM, a new or changed PNG made a 64 px cache file
+ * (<id>_round64e.png, the name rows load), then rows load it lazily through
+ * the 10-slot icon cache like any game: nothing more held, however many ROMs.
+ * Sources over 256 x 256 or 256 KB are skipped (the decoder holds the whole
+ * image for a moment: 256 KB at most). */
+static uint64_t dt_key(const SceDateTime &t) {
+    return t.year * 10000000000ull + t.month * 100000000ull + t.day * 1000000ull + t.hour * 10000ull + t.minute * 100ull + t.second;
+}
+static int png_small(const char *p, const SceIoStat &st) { /* 256 x 256 and 256 KB at most (header only) */
+    uint8_t hd[24];
+    int w = 0, h = 0;
+    SceUID fd = sceIoOpen(p, SCE_O_RDONLY, 0);
+    if (fd >= 0) {
+        if (sceIoRead(fd, hd, 24) == 24) w = hd[18] << 8 | hd[19], h = hd[22] << 8 | hd[23];
+        sceIoClose(fd);
+    }
+    return w > 0 && h > 0 && w <= 256 && h <= 256 && st.st_size <= 256 * 1024;
+}
+/* 0.3.1, console folder icons (user): the Emulators category's console
+ * folders get an icon, first found of: your own
+ * ux0:data/psp2xmb/custom/console/<Console>.png, RetroArch's monochrome XMB
+ * icon (its 256 px PNG), else the folder icon. Made 64 px in the cache here
+ * (con_<n>.png); the rows load them only while Emulators is selected. */
+static const char *const k_ra_icon[ROM_CONSOLES] = {
+    "Nintendo - Nintendo Entertainment System", "Nintendo - Super Nintendo Entertainment System", "Nintendo - Game Boy",
+    "Nintendo - Game Boy Advance", "Sega - Mega Drive - Genesis", "Sony - PlayStation", "NEC - PC Engine - TurboGrafx 16",
+    "SNK - Neo Geo Pocket Color", "Bandai - WonderSwan Color", "Atari - 2600", "FBNeo - Arcade Games", "Nintendo - Nintendo 64",
+    "Sega - Dreamcast", "Nintendo - Nintendo DS", "Sega - Master System - Mark III", "Sega - Game Gear", "Sega - Mega-CD - Sega CD",
+    "Sega - 32X", "Atari - Lynx", "Atari - 7800", "Atari - 5200", "Microsoft - MSX", "Coleco - ColecoVision", "Commodore - 64",
+    "Commodore - Amiga", "Sinclair - ZX Spectrum", "DOS", "GCE - Vectrex", "SNK - Neo Geo", "Nintendo - Nintendo 3DS", "ScummVM",
+    "PICO-8", "RPG Maker", "Flash"};
+static void console_icons_pass(void) {
+    int own = 0, ra = 0, none = 0;
+    for (int c = 0; c < NCORES; c++) {
+        if (!s_rom_seen[c]) continue;
+        while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+        char p[128], name[16], cp[48];
+        SceIoStat st, cst;
+        sceClibSnprintf(name, sizeof name, "con_%d.png", c);
+        sceClibSnprintf(cp, sizeof cp, CACHE_DIR "%s", name);
+        sceClibSnprintf(p, sizeof p, CUSTOM_DIR "console/%s.png", k_cores[c].name);
+        int mine = sceIoGetstat(p, &st) >= 0;
+        if (!mine) {
+            sceClibSnprintf(p, sizeof p, "ux0:data/retroarch/assets/xmb/monochrome/png/%s.png", k_ra_icon[c]);
+            if (sceIoGetstat(p, &st) < 0) {
+                if (sceIoGetstat(cp, &cst) >= 0) sceIoRemove(cp); /* your PNG was removed: the folder icon again */
+                none++;
+                continue;
+            }
+        }
+        if (!png_small(p, st)) {
+            xs_log("console icons: %s over 256 x 256 or 256 KB, skipped", p);
+            continue;
+        }
+        if (sceIoGetstat(cp, &cst) >= 0 && dt_key(st.st_mtime) > dt_key(cst.st_mtime)) sceIoRemove(cp);
+        s_convert_round = 0;
+        if (convert_to_cache(p, name, 1)) s_con_ok[c] = 1, mine ? own++ : ra++;
+    }
+    if (own || ra) s_layout_gen++;
+    xs_log("console icons: %d own, %d from RetroArch's XMB set, %d with the folder icon", own, ra, none);
+}
+
+static void rom_icons_pass(void) {
+    int found = 0, made = 0, big = 0;
+    for (int i = 0; i < s_app_count; i++) {
+        if (s_apps[i].system != 3) continue;
+        while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+        int k = s_rom_of[i];
+        char p[ROM_PATH + 8], name[32];
+        sceClibSnprintf(p, sizeof p, "%s", s_rom_path[k]);
+        int n = sceClibStrnlen(p, sizeof p), dot = -1;
+        for (int j = n - 1; j > 0 && p[j] != '/'; j--)
+            if (p[j] == '.') {
+                dot = j;
+                break;
+            }
+        if (dot > 0 && !rom_dir_console(s_rom_core[k])) n = dot;
+        sceClibSnprintf(p + n, sizeof p - n, ".png");
+        SceIoStat st, cst;
+        if (sceIoGetstat(p, &st) < 0) continue;
+        found++;
+        if (!png_small(p, st)) {
+            if (!big++) xs_log("rom icons: %s over 256 x 256 or 256 KB, skipped", p);
+            continue;
+        }
+        round_cache_name(i, name, sizeof name);
+        char c[96];
+        sceClibSnprintf(c, sizeof c, CACHE_DIR "%s", name);
+        if (sceIoGetstat(c, &cst) >= 0 && dt_key(st.st_mtime) > dt_key(cst.st_mtime)) sceIoRemove(c); /* the PNG changed since: made again */
+        s_convert_round = 0;
+        if (convert_to_cache(p, name, 1)) s_apps[i].icon_failed = 0, made++, s_cache_gen++;
+        sceKernelDelayThread(2000);
+    }
+    if (made) s_layout_gen++; /* rows bound with the placeholder: bound again */
+    xs_log("rom icons: %d PNGs beside ROMs, %d ready (64 px cache), %d skipped as too big", found, made, big);
+}
+
 static int cache_thread(SceSize, void *) {
     sceIoMkdir("ux0:data/psp2xmb", 0777);
     sceIoMkdir(CACHE_DIR, 0777);
     cache_wipe_if_old();
     int picked = s_ovr_app >= 0;
     ovr_apply();
+    console_icons_pass();
+    rom_icons_pass(); /* every boot, before a skipped pass returns */
     if (!picked && cache_done_load()) {
         s_cache_skipped = 1;
         s_cache_gen++;
@@ -7983,7 +8184,7 @@ static void open_page(void) {
         s_opt_div[k] = s_page->FindChild(id);
         if (s_opt_div[k]) s_opt_div[k]->SetColor(1.0f, 1.0f, 1.0f, 0.0f), divs_found++;
     }
-    xs_log("options panel: %d dividers, selection glow in the colourway's hue (96x24 PNG, 8-18%%); panel texture: smooth gradient from 28%% over 170 px, line 35%% (rco test 52)", divs_found);
+    xs_log("options panel: %d dividers, selection glow in the colourway's hue (96x24 PNG, 8-18%%); panel texture: 25%% to 30%% (was 28%% to 95%%), line 35%% (rco 0.3.1)", divs_found);
     s_opt_glow = s_page->FindChild("xmb_opt_glow");
     if (s_opt_glow) s_opt_glow->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
     xs_log("row glow %s", s_opt_glow ? "found" : "missing (old rco?)");
