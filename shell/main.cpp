@@ -73,7 +73,7 @@ static volatile int s_log_len, s_log_lock, s_log_dropped;
 static int s_log_verbose;
 static int log_important(const char *l) {
     static const char *const k[] = {"fail", "error", "crash", "cannot", "missing", "not loaded", "disabled",
-                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:"};
+                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rpt:" /* TEMP: repeat timing check */};
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
         if (sceClibStrstr(l, k[i])) return 1;
     return 0;
@@ -5065,26 +5065,46 @@ static void idle_tick(int active) {
     if (a > 1.0f) a = 1.0f;
     if (s_root && a != set) set = a, s_root->SetMetaAlpha(a * a * (3.0f - 2.0f * a));
 }
-/* key repeat for the side panel and the keyboard (the XMB lists have their
- * own, with the stick): D-pad held = a move now, again after 300 ms, then
- * every 200 ms speeding up 1.4x per step to 70 ms (PS3 feel) */
-static unsigned panel_repeat(unsigned buttons, unsigned pressed) {
-    static unsigned held;
-    static uint64_t next;
-    static int step_ms;
-    unsigned dir = buttons & (SCE_CTRL_UP | SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_RIGHT);
-    uint64_t t = now_us();
-    unsigned fire = 0;
-    if (dir != held || (pressed & dir)) {
-        fire = pressed & dir;
-        next = t + 300000, step_ms = 200;
-    } else if (dir && t >= next) {
-        fire = dir;
-        next = t + (uint64_t)step_ms * 1000;
-        step_ms = (int)(step_ms / 1.4f);
-        if (step_ms < 70) step_ms = 70;
+/* Key repeat, one axis (user, measured on the PS3 XMB: 743 intervals): a step
+ * on the press, the next 18 frames (300 ms) later, then one every 3 frames
+ * (50 ms), flat. A new direction (press or reversal) starts over; release
+ * resets. SceShell's frame isn't a steady vblank, so frames are counted from
+ * the press time ((t - t0) / 16666.67 us): no drift, and a hitch never fires
+ * a burst. */
+struct Rep {
+    int dir, last; /* last: repeat steps fired so far */
+    uint64_t t0;
+};
+static int rep_axis(Rep &st, int dir, uint64_t t, char axis) {
+    if (!dir) return st.dir = 0, 0;
+    int fire = 0;
+    if (dir != st.dir) st.dir = dir, st.t0 = t, st.last = 0, fire = 1;
+    else {
+        int f = (int)((t - st.t0) * 3 / 50000); /* frames since the press */
+        int k = f >= 18 ? (f - 18) / 3 + 1 : 0;
+        if (k > st.last) st.last = k, fire = 1;
     }
-    held = dir;
+    if (fire) { /* TEMP (repeat timing check): every step's time */
+        static uint64_t prev;
+        uint64_t s = sceKernelGetSystemTimeWide();
+        xs_log("rpt: %c%c step %d at %u us (+%u)", axis, dir > 0 ? '+' : '-', st.last, (unsigned)s, (unsigned)(s - prev));
+        prev = s;
+    }
+    return fire;
+}
+/* the side panel and the keyboard (the XMB lists below use the same
+ * rep_axis): each axis repeats on its own; a D-pad press while the stick
+ * already holds that direction starts it over */
+static unsigned panel_repeat(unsigned buttons, unsigned pressed) {
+    static Rep h, v;
+    uint64_t t = now_us();
+    if (pressed & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) h.dir = 0;
+    if (pressed & (SCE_CTRL_UP | SCE_CTRL_DOWN)) v.dir = 0;
+    int hd = buttons & SCE_CTRL_RIGHT ? 1 : buttons & SCE_CTRL_LEFT ? -1 : 0;
+    int vd = buttons & SCE_CTRL_DOWN ? 1 : buttons & SCE_CTRL_UP ? -1 : 0;
+    unsigned fire = 0;
+    if (rep_axis(h, hd, t, 'h')) fire |= hd > 0 ? SCE_CTRL_RIGHT : SCE_CTRL_LEFT;
+    if (rep_axis(v, vd, t, 'v')) fire |= vd > 0 ? SCE_CTRL_DOWN : SCE_CTRL_UP;
     return fire;
 }
 /* Arrange categories: Left/Right picks one, X lifts it, Left/Right then
@@ -5264,9 +5284,7 @@ static void carry_input(unsigned p) {
 }
 
 static void handle_input(void) {
-    static unsigned held, old_buttons;
-    static uint64_t next_repeat;
-    static int repeat_ms;
+    static unsigned old_buttons;
     SceCtrlData pad;
     sce_paf_memset(&pad, 0, sizeof pad);
     sceCtrlPeekBufferPositive(0, &pad, 1);
@@ -5391,20 +5409,13 @@ static void handle_input(void) {
     }
     unsigned dir = pad.buttons & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT | SCE_CTRL_UP | SCE_CTRL_DOWN);
     dir |= stick;
-    /* PS3 key repeat: 300 ms, then 200 ms, faster by 1.4x each time, down to 50 ms */
-    int move = 0;
+    /* PS3 key repeat (rep_axis): now, +300 ms, then every 50 ms. Left/Right
+     * wins over Up/Down as before (a held L/R resets the Up/Down axis) */
+    static Rep rep_h, rep_v;
     uint64_t t = now_us();
-    if (dir && dir != held) {
-        move = 1;
-        next_repeat = t + 300000;
-        repeat_ms = 200;
-    } else if (dir && t >= next_repeat) {
-        move = 1;
-        next_repeat = t + (uint64_t)repeat_ms * 1000;
-        repeat_ms = (int)(repeat_ms / 1.4f);
-        if (repeat_ms < 50) repeat_ms = 50;
-    }
-    held = dir;
+    int hd = dir & SCE_CTRL_RIGHT ? 1 : dir & SCE_CTRL_LEFT ? -1 : 0;
+    int vd = hd ? 0 : dir & SCE_CTRL_DOWN ? 1 : dir & SCE_CTRL_UP ? -1 : 0;
+    int move = rep_axis(rep_h, hd, t, 'H') | rep_axis(rep_v, vd, t, 'V');
     if (!move) {
         s_rest_frames++;
         return;
