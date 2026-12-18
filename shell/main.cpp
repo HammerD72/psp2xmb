@@ -3179,9 +3179,8 @@ static int s_opt_place;
 #define OPT_WAVE_INDENT 28.0f                     /* names right of the colour swatches */
 #define OPT_SWATCH_X (679.0f - 480.0f)
 /* the selected row's glow, stretched from the RCO's 360x44: OPT_GLOW_SY
- * sets its vertical falloff (user: "mooore feathering"; 0.6 looked like a bar,
- * 1.4 = ~62 px tall, sigma ~11 px, nearly gone at the next row) */
-#define OPT_GLOW_SY 1.4f
+ * sets its height (user: 1.4 was "too feathered"; back to 0.6, ~26 px) */
+#define OPT_GLOW_SY 0.6f
 
 void w_copy(wchar_t *d, int n, const wchar_t *a) {
     int i = 0;
