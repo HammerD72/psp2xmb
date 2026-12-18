@@ -399,7 +399,7 @@ static int s_opt_open; /* the Options / XMB Settings panel is up */
 
 /* ---------- Game: installed apps (ux0:app) ---------- */
 
-#define MAX_APPS 1536 /* issue #3: a 1 TB card ran past 448 (Settings empty); only what is found is allocated (s_app_cap). Was 448; p28: 160 ROMs filled the old 256 with ~46 apps; +~105 KB paf heap (App ~550 B) */
+#define MAX_APPS 2048 /* 0.3.2: 1536 -> 2048 with 1000 ROMs; issue #3: a 1 TB card ran past 448 (Settings empty); only what is found is allocated (s_app_cap). Was 448; p28: 160 ROMs filled the old 256 with ~46 apps; +~105 KB paf heap (App ~550 B) */
 #define ITEM_SLOTS 9 /* 1 above the bar, the selected one, 7 below */
 #define ITEMS_ABOVE 1 /* a 2nd one would sit under the Vita's status bar */
 struct App {
@@ -422,13 +422,63 @@ static int s_vs0_dirs = -1;
 static int s_app_cap; /* phase 1: s_apps holds this many (what was found + room), not always MAX_APPS (448 x 284 B = 124 KB) */
 /* ROMs from ux0:roms (XMB Settings > ROMs, off by default): system 3 entries
  * in Emulators, started in RetroArch (RETROVITA) with the core picked by the
- * ROM's folder or extension. Paths kept apart: s_rom_path[s_rom_of[app]] */
-#define MAX_ROMS 360 /* p28: the user's 5 console folders ran past 160 (GBA, scanned last, got none) */
+ * ROM's folder or extension. Paths kept apart: rom_path(s_rom_of[app]) */
+#define MAX_ROMS 1000 /* was 360 (p28: 160 was too few); paths now take their own length, the App table grows as ROMs are found */
 static int s_roms_on;
 static int s_roms_rescan; /* ROMs toggled: lists again on leaving XMB Settings */
 #define ROM_PATH 160 /* "ux0:/roms/Nintendo - Game Boy Advance/<No-Intro name>.zip" */
-static char (*s_rom_path)[ROM_PATH];
-static short s_rom_core[MAX_ROMS];
+/* every ROM path, NUL-ended, one after another (paf heap): about 60 B a ROM,
+ * not 160 B x 360 kept whatever was found. Grown while scanning, cut to size after */
+static char *s_rom_pool;
+static int s_rom_pool_n, s_rom_pool_cap;
+static int *s_rom_poff;   /* ROM k's path: s_rom_pool + s_rom_poff[k] */
+static short *s_rom_core; /* ROM k's console */
+static int s_rom_room;    /* entries in s_rom_poff and s_rom_core */
+static const char *rom_path(int k) { return s_rom_pool + s_rom_poff[k]; }
+static void rom_free(void) {
+    if (s_rom_pool) sce_paf_free(s_rom_pool);
+    if (s_rom_poff) sce_paf_free(s_rom_poff);
+    if (s_rom_core) sce_paf_free(s_rom_core);
+    s_rom_pool = NULL, s_rom_poff = NULL, s_rom_core = NULL;
+    s_rom_pool_n = s_rom_pool_cap = s_rom_room = 0;
+}
+/* the side tables at room entries, the pool at cap bytes (contents kept); 0: no heap */
+static int rom_resize(int room, int cap) {
+    if (room != s_rom_room) {
+        int *po = (int *)sce_paf_malloc(sizeof(int) * room);
+        short *co = (short *)sce_paf_malloc(sizeof(short) * room);
+        if (!po || !co) {
+            if (po) sce_paf_free(po);
+            if (co) sce_paf_free(co);
+            return 0;
+        }
+        int keep = s_rom_room < room ? s_rom_room : room;
+        if (s_rom_poff) sceClibMemcpy(po, s_rom_poff, sizeof(int) * keep), sce_paf_free(s_rom_poff);
+        if (s_rom_core) sceClibMemcpy(co, s_rom_core, sizeof(short) * keep), sce_paf_free(s_rom_core);
+        s_rom_poff = po, s_rom_core = co, s_rom_room = room;
+    }
+    if (cap != s_rom_pool_cap) {
+        char *np = (char *)sce_paf_malloc(cap);
+        if (!np) return 0;
+        if (s_rom_pool) sceClibMemcpy(np, s_rom_pool, s_rom_pool_n < cap ? s_rom_pool_n : cap), sce_paf_free(s_rom_pool);
+        s_rom_pool = np, s_rom_pool_cap = cap;
+    }
+    return 1;
+}
+/* ROM k's path into the pool (room doubles as needed); 0: no heap */
+static int rom_store(int k, const char *path) {
+    int len = (int)sceClibStrnlen(path, ROM_PATH - 1) + 1;
+    int room = s_rom_room, cap = s_rom_pool_cap;
+    if (k >= room) room = room ? room * 2 : 128;
+    if (room > MAX_ROMS) room = MAX_ROMS;
+    if (s_rom_pool_n + len > cap) cap = cap ? cap * 2 : 8192;
+    if (k >= room || !rom_resize(room, cap)) return 0;
+    s_rom_poff[k] = s_rom_pool_n;
+    sceClibMemcpy(s_rom_pool + s_rom_pool_n, path, len - 1);
+    s_rom_pool[s_rom_pool_n + len - 1] = 0;
+    s_rom_pool_n += len;
+    return 1;
+}
 static short *s_rom_of; /* s_app_cap entries, with s_apps */
 static int s_item; /* selected position in the current category's list */
 static short *s_list[NCAT];    /* per category: app indices, sorted by title */
@@ -1430,14 +1480,17 @@ static void add_rom(const char *dir, const char *folder, const char *file, int d
         s_rom_off_skipped++;
         return;
     }
-    int k = s_rom_n++;
-    sceClibSnprintf(s_rom_path[k], ROM_PATH, "ux0:/%s/%s", dir + 4, file); /* ux0:/roms/... as RetroArch launchers pass it */
+    char path[ROM_PATH];
+    sceClibSnprintf(path, sizeof path, "ux0:/%s/%s", dir + 4, file); /* ux0:/roms/... as RetroArch launchers pass it */
+    int k = s_rom_n;
+    if (!rom_store(k, path)) return;
+    s_rom_n++;
     s_rom_core[k] = (short)core;
     int i = s_app_count++;
     App *a = &s_apps[i];
     sce_paf_memset(a, 0, sizeof *a);
     unsigned h = 2166136261u; /* FNV-1a of the path: the same ID every scan, so folders/moves stick */
-    for (const char *p = s_rom_path[k]; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+    for (const char *p = rom_path(k); *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
     sceClibSnprintf(a->id, sizeof a->id, "R%08X", h);
     int t = 0;
     for (; file[t] && t < 63; t++) a->title[t] = (unsigned char)file[t];
@@ -1459,8 +1512,7 @@ static void scan_roms(void) {
     if (sceIoGetstat("ux0:app/RETROVITA/eboot.bin", &st) < 0) /* 0.3.1: standalone emulators (ScummVM, Flash...) list ROMs without it */
         xs_log("roms: RetroArch (RETROVITA) not installed, standalone emulators only");
     xs_log("roms: %d consoles known (0.3.1: ScummVM, PICO-8, RPG Maker, Flash; VitAdhoc for GB/GBA)", NCORES);
-    if (!s_rom_path) s_rom_path = (char (*)[ROM_PATH])sce_paf_malloc(ROM_PATH * MAX_ROMS);
-    if (!s_rom_path) return;
+    s_rom_pool_n = 0; /* the pool and tables are reused, cut to size after */
     SceUID d = sceIoDopen("ux0:roms");
     if (d < 0) {
         xs_log("roms: no ux0:roms (0x%08X)", d);
@@ -1513,6 +1565,9 @@ static void scan_roms(void) {
     }
     sceIoDclose(d);
     if (capped) xs_log("roms: %d console folders cut at their fair share of %d", capped, MAX_ROMS);
+    if (s_rom_n > 0 && rom_resize(s_rom_n, s_rom_pool_n)) /* cut to size: nothing more is added until the next scan */
+        xs_log("roms: %d paths in %d KB (+%d KB tables), was 56 KB fixed for 360", s_rom_n, s_rom_pool_n >> 10, (s_rom_n * 6) >> 10);
+    else if (!s_rom_n) rom_free();
     xs_log("roms: %d listed%s, %d skipped (console Off)", s_rom_n, s_rom_n >= MAX_ROMS ? " (limit)" : "", s_rom_off_skipped);
     { /* per console, so a missing one shows */
         char b[400];
@@ -1660,9 +1715,10 @@ static void scan_apps(void) {
         scan_roms();
         xs_log("apps: room %d after the ROMs (%d used, %d KB)", s_app_cap, s_app_count + 1, (int)((sizeof(App) + 3) * s_app_cap) >> 10);
     }
-    else if (s_rom_path) { /* phase 1: ROMs turned off - their paths (56 KB) go, no ROM entry is left to use them */
-        sce_paf_free(s_rom_path), s_rom_path = NULL, s_rom_n = 0;
-        xs_log("roms: off, %d KB of ROM paths freed", (ROM_PATH * MAX_ROMS) >> 10);
+    else if (s_rom_pool) { /* ROMs turned off: their paths go, no ROM entry is left to use them */
+        int kb = s_rom_pool_cap >> 10;
+        rom_free(), s_rom_n = 0;
+        xs_log("roms: off, %d KB of ROM paths freed", kb);
     }
     if (s_app_count >= s_app_cap) xs_log("apps: list full at %d, some apps not shown", s_app_cap);
     if (s_app_count < s_app_cap) {
@@ -2685,9 +2741,9 @@ static void launch_app(int app, int direct) {
                 int n = sceClibSnprintf(u, sizeof u, "psgm:play?titleid=EMU4VPLUS&core=");
                 n += uri_encode(u + n, sizeof u - n, pick + 1);
                 n += sceClibSnprintf(u + n, sizeof u - n, "&rom=");
-                uri_encode(u + n, sizeof u - n, s_rom_path[k]);
+                uri_encode(u + n, sizeof u - n, rom_path(k));
             } else
-                sceClibSnprintf(u, sizeof u, "psgm:play?titleid=%.9s&%s=%s", tid, emu_param_key(tid), s_rom_path[k]);
+                sceClibSnprintf(u, sizeof u, "psgm:play?titleid=%.9s&%s=%s", tid, emu_param_key(tid), rom_path(k));
             /* suspended, it would only resume and drop the game: closed first */
             if (s_running_app >= 0 && !sceClibStrncmp(s_apps[s_running_app].id, tid, 9)) {
                 int d = sceAppMgrDestroyOtherApp();
@@ -2706,11 +2762,11 @@ static void launch_app(int app, int direct) {
         if (pick[0]) sceClibSnprintf(cf, sizeof cf, "%s_libretro.self", pick);
         const char *core = pick[0] ? cf : rom_core_file(s_rom_core[k]);
         if (!core) {
-            xs_log("rom %s: no %s core in ux0:app/RETROVITA", s_rom_path[k], k_cores[s_rom_core[k]].name);
+            xs_log("rom %s: no %s core in ux0:app/RETROVITA", rom_path(k), k_cores[s_rom_core[k]].name);
             return;
         }
         char u[256];
-        sceClibSnprintf(u, sizeof u, "psgm:play?titleid=RETROVITA&param=app0:/%s&param2=%s", core, s_rom_path[k]);
+        sceClibSnprintf(u, sizeof u, "psgm:play?titleid=RETROVITA&param=app0:/%s&param2=%s", core, rom_path(k));
         /* a suspended RetroArch only resumes and drops the parameters: closed first */
         if (s_running_app >= 0 && !sceClibStrncmp(s_apps[s_running_app].id, "RETROVITA", 9)) {
             int d = sceAppMgrDestroyOtherApp();
@@ -7988,7 +8044,7 @@ static void rom_icons_pass(void) {
         while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
         int k = s_rom_of[i];
         char p[ROM_PATH + 8], name[32];
-        sceClibSnprintf(p, sizeof p, "%s", s_rom_path[k]);
+        sceClibSnprintf(p, sizeof p, "%s", rom_path(k));
         int n = sceClibStrnlen(p, sizeof p), dot = -1;
         for (int j = n - 1; j > 0 && p[j] != '/'; j--)
             if (p[j] == '.') {
