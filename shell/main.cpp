@@ -7193,14 +7193,25 @@ static int convert_to_cache(const char *path, const char *cache_name, int shrink
         if (data) sce_paf_free(data);
         return 0;
     }
-    int w = 0, h = 0;
+    int w = 0, h = 0, to64 = shrink == 1; /* list icons end at 64 px */
+    if (to64 && size > 24 && !sceClibMemcmp(data + 12, "IHDR", 4)) {
+        /* a big icon (a 256 px ROM icon): box-shrunk while decoding, to at
+         * least 64 px, not decoded whole (256 KB) and resized after */
+        int iw = data[16] << 24 | data[17] << 16 | data[18] << 8 | data[19], ih = data[20] << 24 | data[21] << 16 | data[22] << 8 | data[23];
+        int fw = iw / 64, fh = ih / 64, f = fw < fh ? fw : fh;
+        if (f > 1) {
+            static int logged;
+            if (!logged++) xs_log("png %s: %dx%d decoded at 1/%d (%d KB of pixels, not %d)", path, iw, ih, f, (iw / f) * (ih / f) * 4 >> 10, iw * ih * 4 >> 10);
+            shrink = f;
+        }
+    }
     uint8_t *px = png_decode_rgba(data, size, &w, &h, shrink);
     sce_paf_free(data);
     if (!px) {
         xs_log("png %s: cannot decode", path);
         return 0;
     }
-    if (shrink == 1 && (w > 64 || h > 64)) { /* a PS1 ICON0 (80 px): 64 px like every list icon (16 KB in the pool, not 25) */
+    if (to64 && (w > 64 || h > 64)) { /* a PS1 ICON0 (80 px): 64 px like every list icon (16 KB in the pool, not 25) */
         int rw = 64, rh = (h * 64 + w / 2) / w;
         if (rh > 64) rh = 64, rw = (w * 64 + h / 2) / h;
         uint8_t *t = (uint8_t *)sce_paf_malloc(rw * rh * 4);
