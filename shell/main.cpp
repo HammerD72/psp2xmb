@@ -73,7 +73,7 @@ static volatile int s_log_len, s_log_lock, s_log_dropped;
 static int s_log_verbose;
 static int log_important(const char *l) {
     static const char *const k[] = {"fail", "error", "crash", "cannot", "missing", "not loaded", "disabled",
-                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rpt:" /* TEMP: repeat timing check */};
+                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "storage:", "system info:", "rpt:" /* TEMP: repeat timing check */};
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
         if (sceClibStrstr(l, k[i])) return 1;
     return 0;
@@ -1114,10 +1114,117 @@ static int cfg_reset_row(void) { return cfg_rows() - 1; }
  * Reset straight on it. A group row is ENTRY_CFG(CFG_GROUP0 + g); inside a
  * group the rows are the same row ids as before. */
 #define CFG_GROUP0 100
-enum { G_THEME, G_CATS, G_DISPLAY, G_SOUND, G_ROMS, NGROUPS };
-static const wchar_t *const k_grp_name[NGROUPS] = {L"Theme", L"Categories", L"Display", L"Sound", L"ROMs & Emulators"};
+enum { G_THEME, G_CATS, G_DISPLAY, G_SOUND, G_ROMS, G_STORAGE, G_SYSINFO, NGROUPS };
+static const wchar_t *const k_grp_name[NGROUPS] = {L"Theme", L"Categories", L"Display", L"Sound", L"ROMs & Emulators",
+                                                   L"Storage", L"System Information"};
+/* Storage and System Information (user): read-only rows, as PS3 lists them,
+ * the value on the sub line under the selected row. Row ids INFO_DRV + d
+ * (one per drive that answers) and INFO_SYS + k. Drives are read once, when
+ * Storage opens (no I/O per step); the power values are syscalls, read when
+ * a row is drawn. ScePower and SceIofilemgr were linked already. */
+#define INFO_DRV 200
+#define INFO_SYS 220
+#define NDRV 6
+#define NSYS 4
+extern "C" int sceIoDevctl(const char *dev, unsigned int cmd, void *indata, int inlen, void *outdata, int outlen);
+extern "C" int scePowerGetBatteryLifePercent(void);
+extern "C" int scePowerIsBatteryCharging(void);
+extern "C" int scePowerGetBatteryLifeTime(void);
+extern "C" int scePowerGetBatteryTemp(void);
+extern "C" int scePowerGetBatterySOH(void);
+extern "C" int scePowerGetBatteryCycleCount(void);
+extern "C" int scePowerGetBatteryFullCapacity(void);
+extern "C" int scePowerGetArmClockFrequency(void);
+extern "C" int scePowerGetBusClockFrequency(void);
+extern "C" int scePowerGetGpuClockFrequency(void);
+static const char *const k_drv[NDRV][2] = {{"ux0:", "Main storage"}, {"imc0:", "Internal memory"}, {"uma0:", "Extra storage"},
+                                           {"ur0:", "System storage"}, {"xmc0:", "Memory card"}, {"grw0:", "Game card"}};
+static uint64_t s_drv_size[NDRV][2]; /* total, free; 0 total = not there (96 B) */
+static void storage_read(void) {
+    int shown = 0;
+    for (int d = 0; d < NDRV; d++) {
+        uint64_t info[4] = {0, 0, 0, 0}; /* SceIoDevInfo: max_size, free_size, cluster, unk */
+        int r = sceIoDevctl(k_drv[d][0], 0x3001, NULL, 0, info, sizeof info);
+        s_drv_size[d][0] = r >= 0 ? info[0] : 0;
+        s_drv_size[d][1] = r >= 0 ? info[1] : 0;
+        shown += s_drv_size[d][0] > 0;
+        xs_log("storage: %s %s, %u MB free of %u MB", k_drv[d][0], r >= 0 ? "ok" : "not there", (unsigned)(info[1] >> 20),
+               (unsigned)(info[0] >> 20));
+    }
+    xs_log("storage: %d drives listed, read once on open", shown);
+}
+static int size_txt(char *b, int n, uint64_t v) { /* 10.2 GB / 512 MB */
+    unsigned mb = (unsigned)(v >> 20);
+    if (mb < 1024) return sceClibSnprintf(b, n, "%u MB", mb);
+    unsigned t = (unsigned)((v * 10) >> 30);
+    return sceClibSnprintf(b, n, "%u.%u GB", t / 10, t % 10);
+}
+static void info_line(int r, wchar_t *line) {
+    char b[48];
+    b[0] = 0;
+    if (r < INFO_SYS) {
+        int d = r - INFO_DRV;
+        sceClibSnprintf(b, sizeof b, "%s  %s", k_drv[d][1], k_drv[d][0]);
+    } else switch (r - INFO_SYS) {
+    case 0: {
+        int p = scePowerGetBatteryLifePercent();
+        if (p >= 0) sceClibSnprintf(b, sizeof b, "Battery:  %d%%", p);
+        else sceClibSnprintf(b, sizeof b, "Battery:  -");
+        break;
+    }
+    case 1: {
+        int h = scePowerGetBatterySOH();
+        if (h >= 0) sceClibSnprintf(b, sizeof b, "Battery health:  %d%%", h);
+        else sceClibSnprintf(b, sizeof b, "Battery health:  -");
+        break;
+    }
+    case 2: {
+        int t = scePowerGetBatteryTemp();
+        if (t > 0 && t < 10000) sceClibSnprintf(b, sizeof b, "Battery temperature:  %d.%d C", t / 100, t % 100 / 10);
+        else sceClibSnprintf(b, sizeof b, "Battery temperature:  -");
+        break;
+    }
+    case 3: sceClibSnprintf(b, sizeof b, "CPU:  %d MHz", scePowerGetArmClockFrequency()); break;
+    }
+    int i = 0;
+    for (; b[i] && i < 47; i++) line[i] = (wchar_t)(unsigned char)b[i];
+    line[i] = 0;
+}
+static void info_sub(int r, char *b, int n) {
+    if (r < INFO_SYS) {
+        int d = r - INFO_DRV, k = size_txt(b, n, s_drv_size[d][1]);
+        k += sceClibSnprintf(b + k, n - k, " free of ");
+        size_txt(b + k, n - k, s_drv_size[d][0]);
+        return;
+    }
+    switch (r - INFO_SYS) {
+    case 0: {
+        int m = scePowerGetBatteryLifeTime();
+        if (scePowerIsBatteryCharging()) sceClibSnprintf(b, n, "Charging");
+        else if (m > 0) sceClibSnprintf(b, n, "About %d h %02d min left", m / 60, m % 60);
+        break;
+    }
+    case 1: {
+        int c = scePowerGetBatteryCycleCount(), f = scePowerGetBatteryFullCapacity();
+        if (c >= 0 && f > 0) sceClibSnprintf(b, n, "%d charge cycles, holds %d mAh", c, f);
+        else if (c >= 0) sceClibSnprintf(b, n, "%d charge cycles", c);
+        break;
+    }
+    case 3: sceClibSnprintf(b, n, "Bus %d MHz, GPU %d MHz", scePowerGetBusClockFrequency(), scePowerGetGpuClockFrequency()); break;
+    }
+}
 static int cfg_group_rows(int g, short *out) {
-    static const signed char rows[NGROUPS][10] = {
+    if (g == G_STORAGE || g == G_SYSINFO) {
+        int n = 0;
+        if (g == G_STORAGE)
+            for (int d = 0; d < NDRV; d++) {
+                if (s_drv_size[d][0]) out[n++] = (short)(INFO_DRV + d);
+            }
+        else
+            for (int k = 0; k < NSYS; k++) out[n++] = (short)(INFO_SYS + k);
+        return n;
+    }
+    static const signed char rows[NGROUPS - 2][10] = {
         {1, 20, -1},          /* Wave colour, Icons (Wave on/off removed: user, test10, it never worked) */
         {0, 14, 2, 16, -1},   /* Start in, Arrange, Show / Hide, Custom categories */
         {10, 27, 19, 12, 13, 23, 24, 22, 21, -1}, /* Sort, Scroll animation, Game info line, Battery, Idle dim, X button, Icon style, OLED care, Debug log */
@@ -1136,7 +1243,8 @@ static int cfg_group_rows(int g, short *out) {
 static int cfg_top_rows(short *out) {
     static const short top[] = {CFG_GROUP0 + G_THEME, CFG_GROUP0 + G_CATS, CFG_GROUP0 + G_DISPLAY, CFG_GROUP0 + G_SOUND,
                                 17 /* Select button: a row, not a group (user) */, 8 /* Hidden apps */, CFG_GROUP0 + G_ROMS,
-                                25 /* Notifications & Downloads (user) */, 26 /* About psp2xmb (issue #20) */};
+                                25 /* Notifications & Downloads (user) */, CFG_GROUP0 + G_STORAGE, CFG_GROUP0 + G_SYSINFO,
+                                26 /* About psp2xmb (issue #20) */};
     int n = 0;
     for (unsigned i = 0; i < sizeof top / sizeof top[0]; i++) out[n++] = top[i];
     out[n++] = (short)cfg_reset_row();
@@ -1954,6 +2062,7 @@ static void sub_line(int e, wchar_t *w) {
         sceClibSnprintf(b, sizeof b, "Moving: D-pad moves it, Square drops it");
     } else if (e >= ENTRY_CFG(0)) {
         if (e == ENTRY_CFG(26)) sceClibSnprintf(b, sizeof b, "github.com/originalflava/psp2xmb");
+        else if (e >= ENTRY_CFG(INFO_DRV)) info_sub(e - ENTRY_CFG(0), b, sizeof b);
     } else if (e >= MAX_APPS) {
         int id = e - MAX_APPS, n = 0;
         for (int i = 0; i < s_app_count; i++) n += s_folder_id[i] == id && !s_apps[i].hidden;
@@ -2349,7 +2458,7 @@ static void layout_items(void) {
              * nothing until the real icon is there, then it is there */
             ic->SetColor(1.0f, 1.0f, 1.0f, icon_ok[k] ? 0.92f * alpha * fi * fi * (3.0f - 2.0f * fi) : 0.0f); /* PS3: icons never fully solid */
         }
-        if (s_sub && pos == s_item && (!s_sub_off || s_carry >= 0)) {
+        if (s_sub && pos == s_item && (!s_sub_off || s_carry >= 0 || i >= ENTRY_CFG(INFO_DRV))) { /* info rows: the value is the sub line */
             static int sub_carry = -1;
             if (i != sub_entry || s_lists_gen != sub_gen || s_carry != sub_carry) { /* the Move hint comes and goes */
                 sub_carry = s_carry;
@@ -3576,6 +3685,10 @@ static void update_running_app(void) {
 
 static void cfg_line(int r, wchar_t *line) {
     line[0] = 0;
+    if (r >= INFO_DRV) {
+        info_line(r, line);
+        return;
+    }
     if (r >= CFG_GROUP0) {
         w_copy(line, 64, k_grp_name[(r - CFG_GROUP0) % NGROUPS]);
         return;
@@ -4324,8 +4437,19 @@ static void cfg_activate(int r) {
         xs_log("about: psp2xmb %s, github.com/originalflava/psp2xmb", PSP2XMB_VERSION);
         return;
     }
+    if (r >= INFO_DRV) { /* Storage / System Information: read-only */
+        static int logged;
+        if (!logged++) xs_log("xmb settings: info row %d, nothing to change", r);
+        return;
+    }
     if (r >= CFG_GROUP0) { /* a group: its list, in place */
         s_cfg_group = (r - CFG_GROUP0) % NGROUPS;
+        if (s_cfg_group == G_STORAGE) storage_read();
+        if (s_cfg_group == G_SYSINFO)
+            xs_log("system info: battery %d%%, health %d%%, %d cycles, %d mAh, temp %d, cpu %d bus %d gpu %d MHz, %d min left",
+                   scePowerGetBatteryLifePercent(), scePowerGetBatterySOH(), scePowerGetBatteryCycleCount(),
+                   scePowerGetBatteryFullCapacity(), scePowerGetBatteryTemp(), scePowerGetArmClockFrequency(),
+                   scePowerGetBusClockFrequency(), scePowerGetGpuClockFrequency(), scePowerGetBatteryLifeTime());
         rebuild_flist();
         s_item = 0;
         anim_snap(&s_item_anim, 0.0f);
