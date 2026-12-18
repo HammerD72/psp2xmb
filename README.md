@@ -85,7 +85,7 @@ ROMs in `ux0:roms/<console>/` show up in the Emulators category, one folder per 
 - **ScummVM and RPG Maker games are folders**: put each game's folder inside `ux0:roms/ScummVM/` or `ux0:roms/RPG Maker/`.
 - **Move ROMs** like apps: out of a console folder, into another folder, or into another category. They stay where you put them.
 - **Your own icons** per ROM and per console folder: see [Custom icons](#custom-icons).
-- Up to 360 ROMs are listed, shared fairly between console folders.
+- Up to 1000 ROMs are listed, shared fairly between console folders.
 - Turn the whole thing off with **ROMs (ux0:roms): Hidden**.
 
 ### Theme
