@@ -38,10 +38,12 @@ psp2xmb is a taiHEN plugin that turns the LiveArea home screen into a PS3-style 
 - **Sounds**: PS3 XMB sounds on every step, with three volume levels.
 - **Idle dim**: the screen dims after 30 seconds to 10 minutes, or never.
 - **OLED care**: the clock drifts a few pixels, gets softer and fades after 15 seconds.
+- **Switcher shortcuts**: the PS Store row at the bottom of the PS button's app switcher is hidden by default. Set it to Shown if you use QLInstaller's shortcuts there.
 
 ### Navigation
 - **PS3 key repeat**: one step on the press, the next after 300 ms, then one every 50 ms. Reversing direction starts over. Same in the XMB, the Triangle menu and the keyboard.
 - **Scroll animation**: Normal, Quick (half the time) or Instant.
+- **Bluetooth keyboard**: pair it in Settings > Devices > Bluetooth Devices. Arrows move, Enter = X, Esc or Backspace = O, Tab = Triangle, Space = Square, Page Up / Page Down = L / R, F1 = Start, F2 = Select (Enter and Esc follow the X/O swap). Naming a folder or category, just type; Enter is Done, Esc cancels. Turning the keyboard off and on is fine.
 - **Soft bounce** at the end of a list: a small tap, not a spring.
 - **Start in**: the category the XMB opens on, or the last one you used.
 - **X button**: starts the game straight away (no LiveArea), or opens its LiveArea first. With X set to start, Triangle > **Open LiveArea** still gets you there.
@@ -85,7 +87,7 @@ ROMs in `ux0:roms/<console>/` show up in the Emulators category, one folder per 
 - **ScummVM and RPG Maker games are folders**: put each game's folder inside `ux0:roms/ScummVM/` or `ux0:roms/RPG Maker/`.
 - **Move ROMs** like apps: out of a console folder, into another folder, or into another category. They stay where you put them.
 - **Your own icons** per ROM and per console folder: see [Custom icons](#custom-icons).
-- Up to 360 ROMs are listed, shared fairly between console folders.
+- Up to 1000 ROMs are listed, shared fairly between console folders.
 - Turn the whole thing off with **ROMs (ux0:roms): Hidden**.
 
 ### Theme
@@ -100,7 +102,7 @@ Everything is in **Settings → XMB Settings**, in PS3-style submenus:
 |---|---|
 | **Theme** | Wave colour, Icons (PS3 / Theme folder) |
 | **Categories** | Start in, Arrange categories, Show / Hide Categories, Custom categories |
-| **Display** | Sort, Scroll animation, Game info line, Battery %, Idle dim, X button, Icon style, OLED care, Debug log |
+| **Display** | Sort, Scroll animation, Game info line, Battery %, Idle dim, X button, Icon style, OLED care, Switcher shortcuts, Debug log |
 | **Sound** | Sounds, Sound volume |
 | **Select button** | Off or Arrange categories |
 | **Hidden apps** | bring hidden apps back |

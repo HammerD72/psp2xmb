@@ -23,6 +23,7 @@
 #undef protected
 #include <psp2/appmgr.h>
 #include <psp2/ctrl.h>
+#include <psp2/hid.h> /* Bluetooth keyboard (kb_poll) */
 #include <psp2/io/dirent.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/kernel/clib.h>
@@ -73,7 +74,7 @@ static volatile int s_log_len, s_log_lock, s_log_dropped;
 static int s_log_verbose;
 static int log_important(const char *l) {
     static const char *const k[] = {"fail", "error", "crash", "cannot", "missing", "not loaded", "disabled",
-                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "console icons:", "storage:", "system info:"};
+                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "console icons:", "storage:", "system info:", "keyboard:"};
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
         if (sceClibStrstr(l, k[i])) return 1;
     return 0;
@@ -208,6 +209,7 @@ static int s_clock_force;  /* redraw the clock line now */
 static int s_idle_opt = 1; /* XMB Settings "Idle dim": index into k_idle_s */
 static int s_la_skip; /* XMB Settings > Display > X button (user): 1 = X starts games and apps directly, no LiveArea */
 static int s_icon_card = 1; /* XMB Settings > Display > Icon style (user): 1 = XMB Style (default): every app an 80x45 card; 0 = Vita Style, exactly as main */
+static int s_store_row; /* XMB Settings > Display > Switcher shortcuts (issue #23): 1 = Shown, the PS Store row (QLInstaller's shortcuts) left as SceShell draws it */
 static int s_oled; /* XMB Settings > Display > OLED care (user, PCH-1000 burn-in): clock drifts and fades, Idle dim never Off */
 static const int k_idle_s[5] = {0, 30, 60, 300, 600};
 static const char *const k_idle_name[5] = {"Off", "30 seconds", "1 minute", "5 minutes", "10 minutes"};
@@ -399,7 +401,7 @@ static int s_opt_open; /* the Options / XMB Settings panel is up */
 
 /* ---------- Game: installed apps (ux0:app) ---------- */
 
-#define MAX_APPS 1536 /* issue #3: a 1 TB card ran past 448 (Settings empty); only what is found is allocated (s_app_cap). Was 448; p28: 160 ROMs filled the old 256 with ~46 apps; +~105 KB paf heap (App ~550 B) */
+#define MAX_APPS 2048 /* 0.3.2: 1536 -> 2048 with 1000 ROMs; issue #3: a 1 TB card ran past 448 (Settings empty); only what is found is allocated (s_app_cap). Was 448; p28: 160 ROMs filled the old 256 with ~46 apps; +~105 KB paf heap (App ~550 B) */
 #define ITEM_SLOTS 9 /* 1 above the bar, the selected one, 7 below */
 #define ITEMS_ABOVE 1 /* a 2nd one would sit under the Vita's status bar */
 struct App {
@@ -422,13 +424,63 @@ static int s_vs0_dirs = -1;
 static int s_app_cap; /* phase 1: s_apps holds this many (what was found + room), not always MAX_APPS (448 x 284 B = 124 KB) */
 /* ROMs from ux0:roms (XMB Settings > ROMs, off by default): system 3 entries
  * in Emulators, started in RetroArch (RETROVITA) with the core picked by the
- * ROM's folder or extension. Paths kept apart: s_rom_path[s_rom_of[app]] */
-#define MAX_ROMS 360 /* p28: the user's 5 console folders ran past 160 (GBA, scanned last, got none) */
+ * ROM's folder or extension. Paths kept apart: rom_path(s_rom_of[app]) */
+#define MAX_ROMS 1000 /* was 360 (p28: 160 was too few); paths now take their own length, the App table grows as ROMs are found */
 static int s_roms_on;
 static int s_roms_rescan; /* ROMs toggled: lists again on leaving XMB Settings */
 #define ROM_PATH 160 /* "ux0:/roms/Nintendo - Game Boy Advance/<No-Intro name>.zip" */
-static char (*s_rom_path)[ROM_PATH];
-static short s_rom_core[MAX_ROMS];
+/* every ROM path, NUL-ended, one after another (paf heap): about 60 B a ROM,
+ * not 160 B x 360 kept whatever was found. Grown while scanning, cut to size after */
+static char *s_rom_pool;
+static int s_rom_pool_n, s_rom_pool_cap;
+static int *s_rom_poff;   /* ROM k's path: s_rom_pool + s_rom_poff[k] */
+static short *s_rom_core; /* ROM k's console */
+static int s_rom_room;    /* entries in s_rom_poff and s_rom_core */
+static const char *rom_path(int k) { return s_rom_pool + s_rom_poff[k]; }
+static void rom_free(void) {
+    if (s_rom_pool) sce_paf_free(s_rom_pool);
+    if (s_rom_poff) sce_paf_free(s_rom_poff);
+    if (s_rom_core) sce_paf_free(s_rom_core);
+    s_rom_pool = NULL, s_rom_poff = NULL, s_rom_core = NULL;
+    s_rom_pool_n = s_rom_pool_cap = s_rom_room = 0;
+}
+/* the side tables at room entries, the pool at cap bytes (contents kept); 0: no heap */
+static int rom_resize(int room, int cap) {
+    if (room != s_rom_room) {
+        int *po = (int *)sce_paf_malloc(sizeof(int) * room);
+        short *co = (short *)sce_paf_malloc(sizeof(short) * room);
+        if (!po || !co) {
+            if (po) sce_paf_free(po);
+            if (co) sce_paf_free(co);
+            return 0;
+        }
+        int keep = s_rom_room < room ? s_rom_room : room;
+        if (s_rom_poff) sceClibMemcpy(po, s_rom_poff, sizeof(int) * keep), sce_paf_free(s_rom_poff);
+        if (s_rom_core) sceClibMemcpy(co, s_rom_core, sizeof(short) * keep), sce_paf_free(s_rom_core);
+        s_rom_poff = po, s_rom_core = co, s_rom_room = room;
+    }
+    if (cap != s_rom_pool_cap) {
+        char *np = (char *)sce_paf_malloc(cap);
+        if (!np) return 0;
+        if (s_rom_pool) sceClibMemcpy(np, s_rom_pool, s_rom_pool_n < cap ? s_rom_pool_n : cap), sce_paf_free(s_rom_pool);
+        s_rom_pool = np, s_rom_pool_cap = cap;
+    }
+    return 1;
+}
+/* ROM k's path into the pool (room doubles as needed); 0: no heap */
+static int rom_store(int k, const char *path) {
+    int len = (int)sceClibStrnlen(path, ROM_PATH - 1) + 1;
+    int room = s_rom_room, cap = s_rom_pool_cap;
+    if (k >= room) room = room ? room * 2 : 128;
+    if (room > MAX_ROMS) room = MAX_ROMS;
+    if (s_rom_pool_n + len > cap) cap = cap ? cap * 2 : 8192;
+    if (k >= room || !rom_resize(room, cap)) return 0;
+    s_rom_poff[k] = s_rom_pool_n;
+    sceClibMemcpy(s_rom_pool + s_rom_pool_n, path, len - 1);
+    s_rom_pool[s_rom_pool_n + len - 1] = 0;
+    s_rom_pool_n += len;
+    return 1;
+}
 static short *s_rom_of; /* s_app_cap entries, with s_apps */
 static int s_item; /* selected position in the current category's list */
 static short *s_list[NCAT];    /* per category: app indices, sorted by title */
@@ -464,7 +516,7 @@ static void load_theme_icons(void);
 static void cat_hd_update(void);
 static void glow_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
-#define CFG_ROWS 28 /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
+#define CFG_ROWS 29 /* + Switcher shortcuts (28, issue #23) */ /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
 #define ROM_CONSOLES 34 /* +ScummVM, PICO-8, RPG Maker, Flash (0.3.1) */ /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
 #define EMU_LEN 24 /* "@mednafen_pce_fast" (Emu4Vita++ core) + NUL */
 /* with ROMs shown, one "<console> emulator" row per console follows */
@@ -1242,14 +1294,14 @@ static int cfg_group_rows(int g, short *out) {
             for (int k = 0; k < NSYS; k++) out[n++] = (short)(INFO_SYS + k);
         return n;
     }
-    static const signed char rows[NGROUPS - 2][10] = {
+    static const signed char rows[NGROUPS - 2][12] = {
         {1, 20, -1},          /* Wave colour, Icons (Wave on/off removed: user, test10, it never worked) */
         {0, 14, 2, 16, -1},   /* Start in, Arrange, Show / Hide, Custom categories */
-        {10, 27, 19, 12, 13, 23, 24, 22, 21, -1}, /* Sort, Scroll animation, Game info line, Battery, Idle dim, X button, Icon style, OLED care, Debug log */
+        {10, 27, 19, 12, 13, 23, 24, 22, 28, 21, -1}, /* Sort, Scroll animation, Game info line, Battery, Idle dim, X button, Icon style, OLED care, Switcher shortcuts, Debug log */
         {9, 11, -1},          /* Sounds, Volume */
         {15, -1}};            /* ROMs, then one emulator row per console */
     int n = 0;
-    for (int i = 0; i < 10 && rows[g][i] >= 0; i++) out[n++] = (short)rows[g][i];
+    for (int i = 0; i < 12 && rows[g][i] >= 0; i++) out[n++] = (short)rows[g][i];
     if (g == G_ROMS && s_roms_on) {
         int any = 0;
         for (int c = 0; c < ROM_CONSOLES; c++) any |= s_rom_seen[c] > 0;
@@ -1409,8 +1461,11 @@ static int rom_core(const char *folder, const char *file) {
 }
 static int s_rom_n;
 static int s_rom_off_skipped;
+static int apps_grow(int cap, int keep);
 static void add_rom(const char *dir, const char *folder, const char *file, int dir_game = 0) {
-    if (s_rom_n >= MAX_ROMS || s_app_count >= s_app_cap - 1) return;
+    if (s_rom_n >= MAX_ROMS) return;
+    if (s_app_count >= s_app_cap - 1 && !apps_grow(s_app_cap + 64, 1)) return; /* room for ROMs as they are found; 1 kept for XMB Settings */
+    if (s_app_count >= s_app_cap - 1) return;
     { /* 0.3.1: <rom>.png beside a ROM is its icon, not a ROM (a PICO-8 cart, .p8.png, is both) */
         int n = sceClibStrnlen(file, 256);
         char x[8];
@@ -1427,14 +1482,17 @@ static void add_rom(const char *dir, const char *folder, const char *file, int d
         s_rom_off_skipped++;
         return;
     }
-    int k = s_rom_n++;
-    sceClibSnprintf(s_rom_path[k], ROM_PATH, "ux0:/%s/%s", dir + 4, file); /* ux0:/roms/... as RetroArch launchers pass it */
+    char path[ROM_PATH];
+    sceClibSnprintf(path, sizeof path, "ux0:/%s/%s", dir + 4, file); /* ux0:/roms/... as RetroArch launchers pass it */
+    int k = s_rom_n;
+    if (!rom_store(k, path)) return;
+    s_rom_n++;
     s_rom_core[k] = (short)core;
     int i = s_app_count++;
     App *a = &s_apps[i];
     sce_paf_memset(a, 0, sizeof *a);
     unsigned h = 2166136261u; /* FNV-1a of the path: the same ID every scan, so folders/moves stick */
-    for (const char *p = s_rom_path[k]; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+    for (const char *p = rom_path(k); *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
     sceClibSnprintf(a->id, sizeof a->id, "R%08X", h);
     int t = 0;
     for (; file[t] && t < 63; t++) a->title[t] = (unsigned char)file[t];
@@ -1456,8 +1514,7 @@ static void scan_roms(void) {
     if (sceIoGetstat("ux0:app/RETROVITA/eboot.bin", &st) < 0) /* 0.3.1: standalone emulators (ScummVM, Flash...) list ROMs without it */
         xs_log("roms: RetroArch (RETROVITA) not installed, standalone emulators only");
     xs_log("roms: %d consoles known (0.3.1: ScummVM, PICO-8, RPG Maker, Flash; VitAdhoc for GB/GBA)", NCORES);
-    if (!s_rom_path) s_rom_path = (char (*)[ROM_PATH])sce_paf_malloc(ROM_PATH * MAX_ROMS);
-    if (!s_rom_path) return;
+    s_rom_pool_n = 0; /* the pool and tables are reused, cut to size after */
     SceUID d = sceIoDopen("ux0:roms");
     if (d < 0) {
         xs_log("roms: no ux0:roms (0x%08X)", d);
@@ -1510,6 +1567,9 @@ static void scan_roms(void) {
     }
     sceIoDclose(d);
     if (capped) xs_log("roms: %d console folders cut at their fair share of %d", capped, MAX_ROMS);
+    if (s_rom_n > 0 && rom_resize(s_rom_n, s_rom_pool_n)) /* cut to size: nothing more is added until the next scan */
+        xs_log("roms: %d paths in %d KB (+%d KB tables), was 56 KB fixed for 360", s_rom_n, s_rom_pool_n >> 10, (s_rom_n * 6) >> 10);
+    else if (!s_rom_n) rom_free();
     xs_log("roms: %d listed%s, %d skipped (console Off)", s_rom_n, s_rom_n >= MAX_ROMS ? " (limit)" : "", s_rom_off_skipped);
     { /* per console, so a missing one shows */
         char b[400];
@@ -1589,33 +1649,49 @@ static int apps_cache_drop(uint32_t key) {
     apps_cache_save(key);
     return 1;
 }
+/* the app table, s_rom_of and s_folder_id at room for cap entries (never
+ * less than now). keep: the apps already listed are copied over (ROMs found
+ * during the scan grow it 64 at a time); else only the two side tables keep
+ * theirs (folders survive a rescan). 0 when there is no room */
+static int heap_free_kb(void);
+static int s_heap_roms_kb; /* paf heap the last ROM scan took (KB), for the boot heap line */
+static int apps_grow(int cap, int keep) {
+    if (cap > MAX_APPS) cap = MAX_APPS;
+    if (s_apps && cap <= s_app_cap) return 1;
+    App *na = (App *)sce_paf_malloc(sizeof(App) * cap);
+    short *ro = (short *)sce_paf_malloc(sizeof(short) * cap);
+    uint8_t *fi = (uint8_t *)sce_paf_malloc(cap);
+    if (!na || !ro || !fi) {
+        if (na) sce_paf_free(na);
+        if (ro) sce_paf_free(ro);
+        if (fi) sce_paf_free(fi);
+        xs_log("apps: no heap for room %d (%d KB), kept %d", cap, (int)((sizeof(App) + 3) * cap) >> 10, s_app_cap);
+        return 0; /* the old table stays as it was */
+    }
+    sceClibMemset(ro, 0, sizeof(short) * cap);
+    sceClibMemset(fi, 0, cap);
+    if (s_rom_of) sceClibMemcpy(ro, s_rom_of, sizeof(short) * s_app_cap), sce_paf_free(s_rom_of);
+    if (s_folder_id) sceClibMemcpy(fi, s_folder_id, s_app_cap), sce_paf_free(s_folder_id);
+    if (s_apps) {
+        if (keep) sceClibMemcpy(na, s_apps, sizeof(App) * s_app_count);
+        sce_paf_free(s_apps);
+    }
+    s_apps = na, s_rom_of = ro, s_folder_id = fi, s_app_cap = cap;
+    return 1;
+}
 static void scan_apps(void) {
     uint64_t t0 = now_us();
     s_ux0_dirs = count_dirs("ux0:app");
-    { /* phase 1: room for what is there (+16 for installs before the next rescan), not 448 */
+    { /* room for what is there (+16 for installs before the next rescan); ROMs
+       * add theirs as they are found (was: 360 kept for ROMs whether or not
+       * there were any) */
         if (s_vs0_dirs < 0) s_vs0_dirs = count_dirs("vs0:app");
         int vs0 = s_vs0_dirs;
-        int cap = (s_ux0_dirs > 0 ? s_ux0_dirs : 0) + (vs0 > 0 ? vs0 : 32) + (s_roms_on ? MAX_ROMS : 0) + 1 + 16;
-        if (cap > MAX_APPS) cap = MAX_APPS;
-        if (!s_apps || cap > s_app_cap) {
-            if (s_apps) sce_paf_free(s_apps);
-            s_apps = (App *)sce_paf_malloc(sizeof(App) * cap);
-            short *ro = (short *)sce_paf_malloc(sizeof(short) * cap); /* these two keep what they held: folders survive */
-            uint8_t *fi = (uint8_t *)sce_paf_malloc(cap);
-            if (ro) sceClibMemset(ro, 0, sizeof(short) * cap);
-            if (fi) sceClibMemset(fi, 0, cap);
-            if (ro && s_rom_of) sceClibMemcpy(ro, s_rom_of, sizeof(short) * s_app_cap);
-            if (fi && s_folder_id) sceClibMemcpy(fi, s_folder_id, s_app_cap);
-            if (s_rom_of) sce_paf_free(s_rom_of);
-            if (s_folder_id) sce_paf_free(s_folder_id);
-            s_rom_of = ro, s_folder_id = fi;
-            if (!ro || !fi) {
-                if (s_apps) sce_paf_free(s_apps);
-                s_apps = NULL;
-            }
-            s_app_cap = s_apps ? cap : 0;
-            xs_log("apps: room for %d (%d KB; %d ux0 + %d vs0 folders, limit %d)", s_app_cap, (int)((sizeof(App) + 3) * cap) >> 10, s_ux0_dirs, vs0, MAX_APPS);
-        }
+        int cap = (s_ux0_dirs > 0 ? s_ux0_dirs : 0) + (vs0 > 0 ? vs0 : 32) + 1 + 16;
+        int was = s_app_cap;
+        apps_grow(cap, 0); /* no heap: the old table (if any) stays */
+        if (s_app_cap != was)
+            xs_log("apps: room for %d (%d KB; %d ux0 + %d vs0 folders, limit %d), ROMs add theirs as found", s_app_cap, (int)((sizeof(App) + 3) * s_app_cap) >> 10, s_ux0_dirs, vs0, MAX_APPS);
     }
     if (!s_apps) return;
     s_app_count = 0;
@@ -1639,10 +1715,16 @@ static void scan_apps(void) {
         xs_log("apps: %d scanned from param.sfo, %d ms, saved to apps.bin", s_app_count, (int)((now_us() - t0) / 1000));
     }
     s_apps_key = key;
-    if (s_roms_on) scan_roms();
-    else if (s_rom_path) { /* phase 1: ROMs turned off - their paths (56 KB) go, no ROM entry is left to use them */
-        sce_paf_free(s_rom_path), s_rom_path = NULL, s_rom_n = 0;
-        xs_log("roms: off, %d KB of ROM paths freed", (ROM_PATH * MAX_ROMS) >> 10);
+    if (s_roms_on) {
+        int h0 = heap_free_kb();
+        scan_roms();
+        s_heap_roms_kb = h0 - heap_free_kb();
+        xs_log("apps: room %d after the ROMs (%d used, %d KB)", s_app_cap, s_app_count + 1, (int)((sizeof(App) + 3) * s_app_cap) >> 10);
+    }
+    else if (s_rom_pool) { /* ROMs turned off: their paths go, no ROM entry is left to use them */
+        int kb = s_rom_pool_cap >> 10;
+        rom_free(), s_rom_n = 0;
+        xs_log("roms: off, %d KB of ROM paths freed", kb);
     }
     if (s_app_count >= s_app_cap) xs_log("apps: list full at %d, some apps not shown", s_app_cap);
     if (s_app_count < s_app_cap) {
@@ -2665,9 +2747,9 @@ static void launch_app(int app, int direct) {
                 int n = sceClibSnprintf(u, sizeof u, "psgm:play?titleid=EMU4VPLUS&core=");
                 n += uri_encode(u + n, sizeof u - n, pick + 1);
                 n += sceClibSnprintf(u + n, sizeof u - n, "&rom=");
-                uri_encode(u + n, sizeof u - n, s_rom_path[k]);
+                uri_encode(u + n, sizeof u - n, rom_path(k));
             } else
-                sceClibSnprintf(u, sizeof u, "psgm:play?titleid=%.9s&%s=%s", tid, emu_param_key(tid), s_rom_path[k]);
+                sceClibSnprintf(u, sizeof u, "psgm:play?titleid=%.9s&%s=%s", tid, emu_param_key(tid), rom_path(k));
             /* suspended, it would only resume and drop the game: closed first */
             if (s_running_app >= 0 && !sceClibStrncmp(s_apps[s_running_app].id, tid, 9)) {
                 int d = sceAppMgrDestroyOtherApp();
@@ -2686,11 +2768,11 @@ static void launch_app(int app, int direct) {
         if (pick[0]) sceClibSnprintf(cf, sizeof cf, "%s_libretro.self", pick);
         const char *core = pick[0] ? cf : rom_core_file(s_rom_core[k]);
         if (!core) {
-            xs_log("rom %s: no %s core in ux0:app/RETROVITA", s_rom_path[k], k_cores[s_rom_core[k]].name);
+            xs_log("rom %s: no %s core in ux0:app/RETROVITA", rom_path(k), k_cores[s_rom_core[k]].name);
             return;
         }
         char u[256];
-        sceClibSnprintf(u, sizeof u, "psgm:play?titleid=RETROVITA&param=app0:/%s&param2=%s", core, s_rom_path[k]);
+        sceClibSnprintf(u, sizeof u, "psgm:play?titleid=RETROVITA&param=app0:/%s&param2=%s", core, rom_path(k));
         /* a suspended RetroArch only resumes and drops the parameters: closed first */
         if (s_running_app >= 0 && !sceClibStrncmp(s_apps[s_running_app].id, "RETROVITA", 9)) {
             int d = sceAppMgrDestroyOtherApp();
@@ -3181,7 +3263,7 @@ static void update_dim(void) {
         drawn = s_dim;
         s_dim_plane->SetColor(0.0f, 0.0f, 0.0f, 0.12f * s_dim); /* was 45%: "too on the nose" (user) */
         static int logged;
-        if (s_dim >= 1.0f && !logged++) xs_log("triangle menu: background dim 12%%, other items keep %d%% (PS3)", (int)((1.0f - DIM_FADE) * 100.0f + 0.5f));
+        if (s_dim >= 1.0f && !logged++) xs_log("triangle menu: background dim 12%%, other items keep %d%% (PS3); panel 65%% dark by the line to 95%% on the right, PS3 (issue #25, was 25-30%%)", (int)((1.0f - DIM_FADE) * 100.0f + 0.5f));
     }
 }
 
@@ -3502,48 +3584,64 @@ static int s_settings_dirty;
 static uint64_t s_settings_t;
 static void save_settings_now(void);
 static void save_settings(void) { s_settings_dirty = 1, s_settings_t = now_us(); }
+/* settings.txt goes out in pieces: once the buffer is 3/4 full it is
+ * written and reused, so no number of emu / custom colour lines can run past
+ * it (every stretch between two calls is under 256 bytes) */
+#define SETTINGS_CHUNK 1024
+static int settings_room(SceUID fd, char *b, int n, int *total) {
+    if (n <= SETTINGS_CHUNK - 256) return n;
+    if (fd >= 0) sceIoWrite(fd, b, n);
+    *total += n;
+    return 0;
+}
 static void save_settings_now(void) {
     s_settings_dirty = 0;
-    char b[1024]; /* + one emu line per console, + custom categories */
-    int n = 0;
+    char b[SETTINGS_CHUNK];
+    int n = 0, total = 0;
+    SceUID fd = sceIoOpen(XS_SETTINGS_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd < 0) return;
     for (int c = 0; c < NCAT; c++)
         if (s_cat_hidden[c]) n += sceClibSnprintf(b + n, sizeof b - n, "hide %c\n", (char)('0' + c));
     if (s_start_cat < 0) n += sceClibSnprintf(b + n, sizeof b - n, "start_cat -1\n");
     else n += sceClibSnprintf(b + n, sizeof b - n, "start_cat %c\n", (char)('0' + s_start_cat));
     for (int j = 0; j < UCATS; j++) /* "ucat <slot> <icon> <name>" */
-        if (cat_exists(NCAT_FIXED + j))
+        if (n = settings_room(fd, b, n, &total), cat_exists(NCAT_FIXED + j))
             n += sceClibSnprintf(b + n, sizeof b - n, "ucat %c %c %s\n", (char)('0' + NCAT_FIXED + j), (char)('0' + s_ucat_icon[j]), s_ucat_name[j]);
     n += sceClibSnprintf(b + n, sizeof b - n, "wave %s\n", wave_preset_key(s_wave_preset));
     for (int k = 0; k < 3 && s_wavec; k++) {
+        n = settings_room(fd, b, n, &total);
         n += sceClibSnprintf(b + n, sizeof b - n, "wavec %d ", k);
         for (int j = 0; j < WC; j++) n += sceClibSnprintf(b + n, sizeof b - n, "%02x", s_wavec[k * WC + j]);
         b[n++] = 10;
     }
     if (s_sub_off) n += sceClibSnprintf(b + n, sizeof b - n, "subline 0\n");
     if (s_oled) n += sceClibSnprintf(b + n, sizeof b - n, "oled 1\n");
+    if (s_store_row) n += sceClibSnprintf(b + n, sizeof b - n, "storerow 1\n");
     if (s_la_skip) n += sceClibSnprintf(b + n, sizeof b - n, "laskip 1\n");
     if (!s_icon_card) n += sceClibSnprintf(b + n, sizeof b - n, "iconvita 1\n");
     if (s_icon_set) n += sceClibSnprintf(b + n, sizeof b - n, "icons theme\n");
     if (s_log_verbose) n += sceClibSnprintf(b + n, sizeof b - n, "log debug\n");
+    n = settings_room(fd, b, n, &total);
     n += sceClibSnprintf(b + n, sizeof b - n, "sfx %d\n", s_sfx_on);
     n += sceClibSnprintf(b + n, sizeof b - n, "sort %d\nvolume %d\nbattery %d\nidle %d\n", s_sort, s_vol_level, s_bat_on, s_idle_opt);
     n += sceClibSnprintf(b + n, sizeof b - n, "roms %d\n", s_roms_on);
     if (s_anim_opt) n += sceClibSnprintf(b + n, sizeof b - n, "anim %d\n", s_anim_opt);
     if (s_select_act) n += sceClibSnprintf(b + n, sizeof b - n, "select %s\n", s_select_act);
     for (int c = 0; c < ROM_CONSOLES; c++)
-        if (s_emu[c][0]) n += sceClibSnprintf(b + n, sizeof b - n, "emu %d %s\n", c, s_emu[c]);
+        if (n = settings_room(fd, b, n, &total), s_emu[c][0]) n += sceClibSnprintf(b + n, sizeof b - n, "emu %d %s\n", c, s_emu[c]);
+    n = settings_room(fd, b, n, &total);
     n += sceClibSnprintf(b + n, sizeof b - n, "order ");
     for (int r = 0; r < NCAT; r++) b[n++] = (char)('0' + cat_at_rank(r));
     b[n++] = '\n';
-    SceUID fd = sceIoOpen(XS_SETTINGS_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
-    if (fd >= 0) sceIoWrite(fd, b, n), sceIoClose(fd);
+    sceIoWrite(fd, b, n), sceIoClose(fd);
+    total += n;
+    static int logged;
+    if (!logged++) xs_log("mem: settings.txt saved in pieces through a %d-byte buffer (%d bytes)", SETTINGS_CHUNK, total);
 }
 static void load_settings(void) {
-    char b[1024] = {0}; /* as written: it was 384, the end (order) got cut */
-    SceUID fd = sceIoOpen(XS_SETTINGS_PATH, SCE_O_RDONLY, 0);
-    if (fd < 0) return;
-    sceIoRead(fd, b, sizeof b - 1);
-    sceIoClose(fd);
+    int bn = 0; /* the whole file (paf heap, + NUL), freed below: 1 KB on the stack cut the end (order) off */
+    char *b = (char *)read_whole(XS_SETTINGS_PATH, &bn, 16 * 1024);
+    if (!b) return;
     for (char *l = b; *l; l++)
         if (l[0] == 'h' && l[1] == 'i' && l[2] == 'd' && l[3] == 'e' && l[4] == ' ' && l[5] >= '0' && l[5] < '0' + NCAT &&
             l[5] != '0' && l[5] != '4')
@@ -3562,6 +3660,7 @@ static void load_settings(void) {
         if (sceClibStrncmp(l, "roms ", 5) == 0) s_roms_on = l[5] == '1';
         if (sceClibStrncmp(l, "subline 0", 9) == 0) s_sub_off = 1;
         if (sceClibStrncmp(l, "oled 1", 6) == 0) s_oled = 1;
+        if (sceClibStrncmp(l, "storerow 1", 10) == 0) s_store_row = 1;
         if (sceClibStrncmp(l, "laskip 1", 8) == 0) s_la_skip = 1;
         if (sceClibStrncmp(l, "iconvita 1", 10) == 0) s_icon_card = 0;
         if (sceClibStrncmp(l, "icons theme", 11) == 0) s_icon_set = 1;
@@ -3635,6 +3734,8 @@ static void load_settings(void) {
                 char e = l[5 + n];
                 if (!k[n] && (e == '\n' || e == '\r' || e == ' ' || !e)) s_wave_preset = i;
             }
+    xs_log("settings: %d bytes read whole", bn);
+    sce_paf_free(b);
 }
 
 static int hidden_count(void) {
@@ -3843,6 +3944,9 @@ static void cfg_line(int r, wchar_t *line) {
     } else if (r == 23) {
         w_copy(line, 64, L"X button:  ");
         w_cat_ascii(line, 64, s_la_skip ? "Starts the game" : "Opens LiveArea");
+    } else if (r == 28) {
+        w_copy(line, 64, L"Switcher shortcuts:  ");
+        w_cat_ascii(line, 64, s_store_row ? "Shown" : "Hidden");
     } else if (r == 22) {
         w_copy(line, 64, L"OLED care:  ");
         w_cat_ascii(line, 64, s_oled ? "On" : "Off");
@@ -4466,7 +4570,7 @@ static void wave_preview(void) {
 static void reset_all_settings(void) {
     int roms = s_roms_on;
     s_start_cat = -1, s_sort = 0, s_vol_level = 2, s_anim_opt = 0, s_bat_on = 1, s_idle_opt = 1, s_roms_on = 0, s_sfx_on = 1;
-    s_sub_off = 0, s_wave_preset = 1, s_log_verbose = 0, s_oled = 0, s_la_skip = 0;
+    s_sub_off = 0, s_wave_preset = 1, s_log_verbose = 0, s_oled = 0, s_la_skip = 0, s_store_row = 0;
     if (!s_icon_card) s_icon_card = 1, icons_restyle();
     if (s_icon_set) s_icon_set = 0, s_icon_restart = 1;
     wave_set_ribbon_off(0);
@@ -4635,6 +4739,10 @@ static void cfg_activate(int r) {
         s_la_skip = !s_la_skip;
         save_settings();
         xs_log("settings: X button %s", s_la_skip ? "starts games directly (Triangle > Open LiveArea for the LiveArea)" : "opens the LiveArea");
+    } else if (r == 28) {
+        s_store_row = !s_store_row;
+        save_settings();
+        xs_log("settings: store row %s (issue #23)", s_store_row ? "shown: the PS button's bottom row (PS Store, or QLInstaller's shortcuts) stays as SceShell draws it" : "hidden: see-through and untouchable");
     } else if (r == 22) {
         s_oled = !s_oled;
         save_settings();
@@ -4838,6 +4946,154 @@ static void osk_key(char c) {
 }
 static void osk_back(void) {
     if (s_osk_len) s_osk_buf[--s_osk_len] = 0;
+}
+
+/* ---------- Bluetooth keyboard (SceHid; probe/kbd log, 2026-12-18) ----------
+ * Read with sceHidKeyboardPeek, which leaves the reports to SceShell's own
+ * text input, and turned into pad bits (kb_buttons), so every input path and
+ * the PS3 key repeat treat the keys as buttons. The keyboard sends a report
+ * when a key goes down and one when it comes up, no repeats of its own; Peek
+ * keeps the last 16. Switched off, Peek fails and Enumerate finds none; back
+ * on, Enumerate gives a new handle. Layout: HID boot report (modifiers[0],
+ * keycodes[6], USB usage IDs). */
+#define KB_ENUM_US 1000000 /* look for a keyboard once a second while there is none */
+#define KB_POLL_US 4000    /* one Peek per frame, however many paths read the pad */
+static int s_kb_handle = -1;
+static unsigned char s_kb_held[6], s_kb_mods; /* keys down now, modifiers */
+static unsigned char s_kb_typed[8];           /* went down while naming, for kb_type */
+static int s_kb_typed_n;
+static unsigned char s_kb_ignore; /* the Enter / Esc that closed the naming panel: no button until it's up */
+static uint64_t s_kb_ts, s_kb_enum_t, s_kb_poll_t;
+
+static int kb_naming(void) { return s_opt_open && s_opt_mode == OPT_NAME; }
+
+static void kb_poll(void) {
+    if (!s_theme_loaded) return; /* rule 6: nothing on the boot path */
+    uint64_t now = now_us();
+    if (now - s_kb_poll_t < KB_POLL_US) return;
+    s_kb_poll_t = now;
+    int baseline = 0;
+    if (s_kb_handle < 0) {
+        if (s_kb_enum_t && now - s_kb_enum_t < KB_ENUM_US) return;
+        s_kb_enum_t = now;
+        int h[SCE_HID_MAX_DEVICE_COUNT];
+        for (int i = 0; i < SCE_HID_MAX_DEVICE_COUNT; i++) h[i] = -1;
+        if (sceHidKeyboardEnumerate(h, 1) <= 0 || h[0] < 0) return;
+        s_kb_handle = h[0], s_kb_ts = 0;
+        baseline = 1; /* reports from before (up to 16) are state, not presses */
+        xs_log("keyboard: found (handle %d)", h[0]);
+    }
+    SceHidKeyboardReport rep[SCE_HID_MAX_REPORT];
+    int got = sceHidKeyboardPeek((SceUInt32)s_kb_handle, (SceHidKeyboardReport **)rep, SCE_HID_MAX_REPORT);
+    if (got < 0) {
+        xs_log("keyboard: gone (0x%08X)", (unsigned)got);
+        s_kb_handle = -1, s_kb_enum_t = now, s_kb_mods = 0;
+        sce_paf_memset(s_kb_held, 0, sizeof s_kb_held);
+        return;
+    }
+    if (got > SCE_HID_MAX_REPORT) got = SCE_HID_MAX_REPORT;
+    if (!kb_naming()) s_kb_typed_n = 0;
+    for (;;) { /* the new reports, oldest first */
+        int b = -1;
+        for (int i = 0; i < got; i++)
+            if (rep[i].timestamp > s_kb_ts && (b < 0 || rep[i].timestamp < rep[b].timestamp)) b = i;
+        if (b < 0) break;
+        const SceHidKeyboardReport *r = &rep[b];
+        s_kb_ts = r->timestamp;
+        for (int i = 0; i < 6 && !baseline; i++) {
+            unsigned k = r->keycodes[i];
+            int held = 0;
+            for (int j = 0; j < 6; j++) held |= s_kb_held[j] == k;
+            if (!k || held) continue;
+            static int logged;
+            if (!logged++) xs_log("keyboard: first key 0x%02X", k);
+            if (kb_naming() && s_kb_typed_n < (int)sizeof s_kb_typed) s_kb_typed[s_kb_typed_n++] = (unsigned char)k;
+        }
+        sceClibMemcpy(s_kb_held, r->keycodes, sizeof s_kb_held);
+        s_kb_mods = r->modifiers[0];
+    }
+    if (s_kb_ignore) {
+        int held = 0;
+        for (int j = 0; j < 6; j++) held |= s_kb_held[j] == s_kb_ignore;
+        if (!held) s_kb_ignore = 0;
+    }
+}
+
+/* held keys as pad bits. While a name is typed only the arrows are buttons
+ * (they move the on-screen keys); the rest types (kb_type). */
+static unsigned kb_buttons(void) {
+    kb_poll();
+    unsigned b = 0;
+    int naming = kb_naming();
+    for (int i = 0; i < 6; i++) {
+        unsigned k = s_kb_held[i];
+        if (!k || k == s_kb_ignore) continue;
+        if (k == 0x52) b |= SCE_CTRL_UP;
+        else if (k == 0x51) b |= SCE_CTRL_DOWN;
+        else if (k == 0x50) b |= SCE_CTRL_LEFT;
+        else if (k == 0x4F) b |= SCE_CTRL_RIGHT;
+        else if (naming) continue;
+        else if (k == 0x28 || k == 0x58) b |= s_btn_ok;   /* Enter, keypad Enter */
+        else if (k == 0x29 || k == 0x2A) b |= s_btn_back; /* Esc, Backspace */
+        else if (k == 0x2B) b |= SCE_CTRL_TRIANGLE;       /* Tab */
+        else if (k == 0x2C) b |= SCE_CTRL_SQUARE;         /* Space */
+        else if (k == 0x4B) b |= SCE_CTRL_LTRIGGER;       /* Page Up */
+        else if (k == 0x4E) b |= SCE_CTRL_RTRIGGER;       /* Page Down */
+        else if (k == 0x3A) b |= SCE_CTRL_START;          /* F1 */
+        else if (k == 0x3B) b |= SCE_CTRL_SELECT;         /* F2 */
+    }
+    return b;
+}
+
+/* the pad, with the keyboard's keys in it */
+static void read_pad(SceCtrlData *pad) {
+    sce_paf_memset(pad, 0, sizeof *pad);
+    sceCtrlPeekBufferPositive(0, pad, 1);
+    pad->buttons |= kb_buttons();
+}
+
+/* naming a folder or category: letters, digits and the on-screen keys'
+ * symbols type, Backspace deletes, Enter is Done, Esc cancels.
+ * Returns 1 when the panel has closed. */
+static int kb_sym(char c) { /* the on-screen keys' symbols */
+    for (const char *q = ".-'&!?/+:"; *q; q++)
+        if (*q == c) return 1;
+    return 0;
+}
+static int kb_type(void) {
+    int n = s_kb_typed_n, changed = 0;
+    s_kb_typed_n = 0;
+    int shift = (s_kb_mods & 0x22) != 0;
+    for (int i = 0; i < n; i++) {
+        unsigned k = s_kb_typed[i];
+        char c = 0;
+        if (k >= 0x04 && k <= 0x1D) c = (char)((shift ? 'A' : 'a') + (k - 0x04));
+        else if (k >= 0x1E && k <= 0x27) c = shift ? "!@#$%^&*()"[k - 0x1E] : "1234567890"[k - 0x1E];
+        else if (k == 0x2C) c = ' ';
+        else if (k == 0x2D) c = shift ? '_' : '-';
+        else if (k == 0x2E) c = shift ? '+' : '=';
+        else if (k == 0x33) c = shift ? ':' : ';';
+        else if (k == 0x34) c = shift ? '"' : '\'';
+        else if (k == 0x37) c = shift ? '>' : '.';
+        else if (k == 0x38) c = shift ? '?' : '/';
+        if (c && (c == ' ' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || kb_sym(c))) {
+            if (s_osk_len < OSK_MAX) s_osk_buf[s_osk_len++] = c, s_osk_buf[s_osk_len] = 0;
+            s_osk_upper = 0; /* the on-screen keys go on in small letters */
+            sfx_play(SFX_DECIDE), changed = 1;
+        } else if (k == 0x2A) {
+            sfx_play(SFX_CURSOR), osk_back(), changed = 1;
+        } else if (k == 0x28 || k == 0x58) {
+            s_kb_ignore = (unsigned char)k;
+            sfx_play(SFX_OK), osk_finish(1);
+            return 1;
+        } else if (k == 0x29) {
+            s_kb_ignore = (unsigned char)k;
+            sfx_play(SFX_CANCEL), osk_finish(0);
+            return 1;
+        }
+    }
+    if (changed) opt_draw();
+    return 0;
 }
 /* D-pad moves, X types, Square deletes, Triangle = space, Start = done, Circle = cancel */
 static void osk_input(unsigned pressed) {
@@ -5681,8 +5937,7 @@ static void carry_input(unsigned p) {
 static void handle_input(void) {
     static unsigned old_buttons;
     SceCtrlData pad;
-    sce_paf_memset(&pad, 0, sizeof pad);
-    sceCtrlPeekBufferPositive(0, &pad, 1);
+    read_pad(&pad); /* + the keyboard */
     unsigned pressed = pad.buttons & ~old_buttons;
     old_buttons = pad.buttons;
     {   /* idle dim: any button, stick or touch counts; a wake press is swallowed until released */
@@ -5728,6 +5983,7 @@ static void handle_input(void) {
         pressed = (pressed & ~(SCE_CTRL_UP | SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) | panel_repeat(pad.buttons | (stick & sm), pressed | (stick_new & sm));
     }
     if (s_opt_open && s_opt_mode == OPT_NAME) {
+        if (kb_type()) return; /* keyboard typing; Enter / Esc closed the panel */
         osk_input(pressed);
         return;
     }
@@ -6113,16 +6369,42 @@ static void ps_switch_poll(float x0) {
  * (user: PS on the switcher sometimes left the XMB drawn over the cards).
  * If it is still visible 1 s after the switcher closed, SceShell doesn't
  * hide it on close: stop trusting it. */
+/* issue #23 (Switcher shortcuts: Shown): the row is still read as the
+ * switcher signal, but left drawn and touchable. Its touch bits are kept
+ * from before the first masking (plane + its buttons), so switching to
+ * Shown gives them back without a restart. */
 static void hide_store_row(ui::Widget *strip) {
+    static uint32_t saved[5];
+    static int have_saved;
+    const uint32_t tp = ui::EV_TOUCH | ui::EV_POINT;
     s_row_vis = 0;
     for (int i = 0; i < strip->GetChildrenNum(); i++) {
         ui::Widget *w = strip->GetChild(i);
         if (!w || w->GetName().GetIDHash() != HASH_STORE_ROW || !w->IsVisible()) continue;
         s_row_vis = 1;
+        int nc = w->GetChildrenNum() < 4 ? w->GetChildrenNum() : 4;
+        if (s_store_row) {
+            if (have_saved) {
+                w->SetMetaAlpha(1.0f);
+                HandlerMask::bits(w) |= saved[0];
+                for (int k = 0; k < nc; k++)
+                    if (ui::Widget *c = w->GetChild(k)) HandlerMask::bits(c) |= saved[k + 1];
+                have_saved = 0;
+                xs_log("switcher: store row %08X shown again (issue #23)", HASH_STORE_ROW);
+            }
+            static int logged_on;
+            if (!logged_on++) xs_log("switcher: store row %08X left shown (Switcher shortcuts: Shown, issue #23)", HASH_STORE_ROW);
+            continue;
+        }
+        if (!have_saved) {
+            saved[0] = HandlerMask::bits(w) & tp;
+            for (int k = 0; k < nc; k++) saved[k + 1] = w->GetChild(k) ? HandlerMask::bits(w->GetChild(k)) & tp : 0;
+            have_saved = 1;
+        }
         w->SetMetaAlpha(0.0f);
-        HandlerMask::bits(w) &= ~(uint32_t)(ui::EV_TOUCH | ui::EV_POINT);
+        HandlerMask::bits(w) &= ~tp;
         for (int k = 0; k < w->GetChildrenNum(); k++)
-            if (ui::Widget *c = w->GetChild(k)) HandlerMask::bits(c) &= ~(uint32_t)(ui::EV_TOUCH | ui::EV_POINT);
+            if (ui::Widget *c = w->GetChild(k)) HandlerMask::bits(c) &= ~tp;
         static int logged;
         if (logged++ < 2) xs_log("switcher: store row %08X see-through", HASH_STORE_ROW);
     }
@@ -6371,8 +6653,7 @@ static void livearea_input(int on_la) {
         return;
     }
     SceCtrlData pad;
-    sce_paf_memset(&pad, 0, sizeof pad);
-    sceCtrlPeekBufferPositive(0, &pad, 1);
+    read_pad(&pad); /* Enter starts the title as X does */
     unsigned pressed = pad.buttons & ~old;
     old = pad.buttons;
     if (++frames < 20) return;
@@ -6611,12 +6892,19 @@ extern "C" void xs_heap_sample(void) {
  * session on the first trip away from home; the cache thread logs its own */
 extern "C" int sceKernelGetThreadStackFreeSize(SceUID thid);
 extern "C" int sfx_thread_id(void);
+/* the stack size the kernel really gave a thread (bytes), or -1: the free
+ * counts read more than the 8 / 12 KB asked for, so the size is read too */
+static int stack_size(SceUID id) {
+    SceKernelThreadInfo ti;
+    sceClibMemset(&ti, 0, sizeof ti);
+    ti.size = sizeof ti;
+    return id >= 0 && sceKernelGetThreadInfo(id, &ti) >= 0 ? (int)ti.stackSize : -1;
+}
 static void stack_report(void) {
     SceUID id[3] = {s_tid_log, s_tid_pf, (SceUID)sfx_thread_id()};
-    int kb[3] = {8, 8, 12}, fr[3];
-    for (int i = 0; i < 3; i++) fr[i] = id[i] >= 0 ? sceKernelGetThreadStackFreeSize(id[i]) : -1;
-    xs_log("stack: free of each stack - log %d of %d KB, icon prefetch %d of %d KB, sounds %d of %d KB (bytes: %d %d %d)", fr[0] >> 10, kb[0],
-           fr[1] >> 10, kb[1], fr[2] >> 10, kb[2], fr[0], fr[1], fr[2]);
+    int sz[3], fr[3];
+    for (int i = 0; i < 3; i++) fr[i] = id[i] >= 0 ? sceKernelGetThreadStackFreeSize(id[i]) : -1, sz[i] = stack_size(id[i]);
+    xs_log("stack: free / real size (bytes; asked 8, 8, 12 KB) - log %d / %d, icon prefetch %d / %d, sounds %d / %d", fr[0], sz[0], fr[1], sz[1], fr[2], sz[2]);
 }
 static int s_mem_last[3];
 static void log_mem(const char *tag, int force) {
@@ -6716,6 +7004,7 @@ static void hide_boot_notice(void) {
     }
 }
 
+static int s_heap_step[6]; /* paf heap free (KB) at each boot step, logged once */
 static void frame(void *arg) {
     (void)arg;
     hide_boot_notice();
@@ -6725,12 +7014,16 @@ static void frame(void *arg) {
     if (s_bubbles_hidden && !boot_done && ++frames >= 8) { /* was 30 frames */
         boot_done = 1;
         uint64_t t0 = now_us();
+        s_heap_step[0] = heap_free_kb();
         load_settings();
         read_button_assign();
+        s_heap_step[1] = heap_free_kb();
         uint64_t t1 = now_us();
         scan_apps();
+        s_heap_step[2] = heap_free_kb();
         uint64_t t2 = now_us();
         load_state();
+        s_heap_step[3] = heap_free_kb();
         start_cache_thread();
         /* SceShell's own boot spinner ran 47 s on the video (roms on, 160 listed):
          * how long our part on its main thread takes */
@@ -6739,14 +7032,24 @@ static void frame(void *arg) {
     }
     if (boot_done && s_page && !s_theme_loaded) {
         s_theme_loaded = 1;
+        s_heap_step[4] = heap_free_kb();
         load_theme_icons();
         for (int c = NCAT_FIXED; c < NCAT; c++) ucat_tex(c); /* after the theme: they borrow its icons */
+        s_heap_step[5] = heap_free_kb();
         xs_stage("theme done");
         wave_boot_apply(0.0f); /* again: SceShell reloads its wave values after plugin start (a4b9f00 log) */
         sceIoRemove(GUARD_PATH); /* all steps passed: clear the boot guard */
         log_mem("boot", 1);
         start_log_thread();
         sfx_start();
+        { /* user: where the paf heap goes at boot, step by step (KB taken; < 0 = given back).
+           * "between" is SceShell's own work and the cache thread's decoding
+           * from the state step to the theme step (frames pass in between) */
+            int s[6], h = heap_free_kb();
+            for (int i = 0; i < 6; i++) s[i] = s_heap_step[i];
+            xs_log("mem: heap at boot, %d KB free at start; settings %d, apps %d (ROMs %d of it), state %d, between %d, theme icons %d, wave+log+sounds %d; %d KB free now",
+                   s[0], s[0] - s[1], s[1] - s[2], s_heap_roms_kb, s[2] - s[3], s[3] - s[4], s[4] - s[5], s[5] - h, h);
+        }
     }
     { /* the boot apply ran before SceShell had a wave up (log: current wave 32):
        * SceShell then loads its own (blue) wave, so the preset is shown again
@@ -6889,8 +7192,7 @@ static void frame(void *arg) {
     if (vis && ++vis_frames > 6) {
         if (!armed) {
             SceCtrlData pad;
-            sce_paf_memset(&pad, 0, sizeof pad);
-            sceCtrlPeekBufferPositive(0, &pad, 1);
+            read_pad(&pad); /* a key held from the LiveArea or game is no press either */
             armed = !(pad.buttons & (SCE_CTRL_SELECT | SCE_CTRL_START | SCE_CTRL_UP | SCE_CTRL_RIGHT | SCE_CTRL_DOWN |
                                      SCE_CTRL_LEFT | SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE |
                                      SCE_CTRL_CIRCLE | SCE_CTRL_CROSS | SCE_CTRL_SQUARE));
@@ -7193,14 +7495,25 @@ static int convert_to_cache(const char *path, const char *cache_name, int shrink
         if (data) sce_paf_free(data);
         return 0;
     }
-    int w = 0, h = 0;
+    int w = 0, h = 0, to64 = shrink == 1; /* list icons end at 64 px */
+    if (to64 && size > 24 && !sceClibMemcmp(data + 12, "IHDR", 4)) {
+        /* a big icon (a 256 px ROM icon): box-shrunk while decoding, to at
+         * least 64 px, not decoded whole (256 KB) and resized after */
+        int iw = data[16] << 24 | data[17] << 16 | data[18] << 8 | data[19], ih = data[20] << 24 | data[21] << 16 | data[22] << 8 | data[23];
+        int fw = iw / 64, fh = ih / 64, f = fw < fh ? fw : fh;
+        if (f > 1) {
+            static int logged;
+            if (!logged++) xs_log("mem: png %s, %dx%d decoded at 1/%d (%d KB of pixels, not %d)", path, iw, ih, f, (iw / f) * (ih / f) * 4 >> 10, iw * ih * 4 >> 10);
+            shrink = f;
+        }
+    }
     uint8_t *px = png_decode_rgba(data, size, &w, &h, shrink);
     sce_paf_free(data);
     if (!px) {
         xs_log("png %s: cannot decode", path);
         return 0;
     }
-    if (shrink == 1 && (w > 64 || h > 64)) { /* a PS1 ICON0 (80 px): 64 px like every list icon (16 KB in the pool, not 25) */
+    if (to64 && (w > 64 || h > 64)) { /* a PS1 ICON0 (80 px): 64 px like every list icon (16 KB in the pool, not 25) */
         int rw = 64, rh = (h * 64 + w / 2) / w;
         if (rh > 64) rh = 64, rw = (w * 64 + h / 2) / h;
         uint8_t *t = (uint8_t *)sce_paf_malloc(rw * rh * 4);
@@ -7940,7 +8253,7 @@ static void rom_icons_pass(void) {
         while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
         int k = s_rom_of[i];
         char p[ROM_PATH + 8], name[32];
-        sceClibSnprintf(p, sizeof p, "%s", s_rom_path[k]);
+        sceClibSnprintf(p, sizeof p, "%s", rom_path(k));
         int n = sceClibStrnlen(p, sizeof p), dot = -1;
         for (int j = n - 1; j > 0 && p[j] != '/'; j--)
             if (p[j] == '.') {
@@ -8036,7 +8349,10 @@ static int cache_thread(SceSize, void *) {
         }
     cache_done_save();
     if (s_cards_relang) write_file(CACHE_DIR "lang.txt", la_lang(), sceClibStrnlen(la_lang(), 8)), s_cards_relang = 0;
-    xs_log("stack: cache thread %d of 64 KB free after a full pass", sceKernelGetThreadStackFreeSize(0) >> 10);
+    { /* its own id, not 0 (0 read 239 KB free of 64) */
+        SceUID me = sceKernelGetThreadId();
+        xs_log("stack: cache thread %d bytes free of %d (asked 64 KB) after a full pass", sceKernelGetThreadStackFreeSize(me), stack_size(me));
+    }
     s_cache_done = 1;
     xs_log("cache thread: %d files checked (new icons: %d, circle-cropped)", made, s_icons_kept);
     xs_log("cards: %d new from LiveArea Start images, %d new from the app's icon on a dark card, %d failed, %d sharp 160x90 copies (decoded in paf's heap, never the texture pool)",
