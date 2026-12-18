@@ -6074,12 +6074,24 @@ static void ps_switch_poll(float x0) {
      * frame ("off (left home)" / "on (store row still up)", dozens a second).
      * The row is the authority: the switcher stays on until it is gone or PS */
     if (s_row_trusted && s_row_vis) return;
+    /* 0.3.1 (user log): PS from a running app's LiveArea (strip x -960) opened
+     * the cards and this guess said "left home" at once, with the store row up;
+     * the row then counted as stuck (not trusted) and every later switcher
+     * showed the XMB over the cards. A visible row means cards are up, trusted
+     * or not: only PS, a card pick or the row going away closes it then. */
+    int row_up = s_row_vis && !s_row_bad;
+    if (row_up) {
+        static int logged;
+        if (!logged++) xs_log("ps: store row up, switcher kept on (no left-home guess)");
+    }
     if (x0 <= -480.0f || !s_home->IsVisible()) {
-        s_ps_switch = 0;
-        xs_log("ps: switcher off (left home)");
+        if (!row_up) {
+            s_ps_switch = 0;
+            xs_log("ps: switcher off (left home)");
+        }
     } else if (x0 <= -3.0f) {
         moved = 1, home_t = now;
-    } else if (moved && now - home_t > 400000) {
+    } else if (moved && now - home_t > 400000 && !row_up) {
         s_ps_switch = 0;
         xs_log("ps: switcher off (back home)");
     } else if (pick_t && now - pick_t > 700000) {
