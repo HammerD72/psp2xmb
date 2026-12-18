@@ -45,7 +45,7 @@ psp2xmb is a taiHEN plugin that turns the LiveArea home screen into a full PS3-s
 
 **Theme**
 - **Live wave colours**: presets plus a custom colour editor. They apply instantly, and nothing on flash is touched.
-- Optional custom category icons from a theme folder.
+- Your own category icons: see [Custom icons](#custom-icons).
 
 **Built to stay out of the way**
 - Small memory footprint. It never holds LiveArea textures, and all file I/O runs off the UI thread.
@@ -77,6 +77,46 @@ psp2xmb is a taiHEN plugin that turns the LiveArea home screen into a full PS3-s
 Remove the `ur0:tai/psp2xmb.suprx` line from `config.txt` and reboot. Your settings stay in `ux0:data/psp2xmb/` in case you come back.
 
 ---
+
+## Custom icons
+
+All icons are **PNG with a transparent background**. For the PS3 look, use a white logo, centred, with a little empty space around it.
+
+### The 8 built-in categories
+
+1. Turn on **XMB Settings > Theme > Icons: Theme folder**.
+2. Put your PNGs in `ux0:data/psp2xmb/theme/` (or `ur0:data/psp2xmb/theme/`), named like this:
+
+| Category | File |
+|---|---|
+| Settings | `tex_system.png` |
+| Photo | `tex_photo.png` |
+| Music | `tex_music.png` |
+| Video | `tex_video.png` |
+| Game | `tex_game.png` |
+| Network | `tex_network.png` |
+| Utilities | `tex_utilities.png` |
+| Emulators | `tex_emulators.png` |
+
+- Size: **96 x 96** recommended (128 x 128 at most). The icon is drawn at 96 px when selected and 66 px otherwise.
+- You don't need all 8: any category without a file keeps its PS3 icon.
+- Switching back to **Icons: PS3** brings the PS3 icons back after a restart.
+
+### Custom categories
+
+1. Put a PNG at `ux0:data/psp2xmb/custom/category<N>.png`.
+2. Press Triangle on the category > **Icon**. The menu shows the file name it wants, for example **Own PNG (category2.png)**, so you know which number is which.
+
+- N is the category's own number (1 to 4), given when you create it. It stays the same when you move or rename the category.
+- Size: **96 x 96** recommended. At most **128 x 128** and **128 KB**; anything bigger falls back to the Game icon.
+
+### Games and apps
+
+Put PNGs (up to 320 x 320, or as many pixels, e.g. 320 x 176) in `ux0:data/psp2xmb/custom/`, then press Triangle on a game or app > **Change Icon...** and pick one. **Default icon** puts its own back.
+
+- A wide PNG (3:2 or wider, e.g. 320 x 176) fills the whole card in PS3 Style; a square one sits on the dark card.
+- Sony's apps keep their PS3 icons.
+- ROMs and the console folders under Emulators (SNES, GBA, ...) use the standard folder and console icons; they can't take your own icons yet.
 
 ## Controls
 
