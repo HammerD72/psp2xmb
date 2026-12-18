@@ -208,6 +208,7 @@ static int s_clock_force;  /* redraw the clock line now */
 static int s_idle_opt = 1; /* XMB Settings "Idle dim": index into k_idle_s */
 static int s_la_skip; /* XMB Settings > Display > X button (user): 1 = X starts games and apps directly, no LiveArea */
 static int s_icon_card = 1; /* XMB Settings > Display > Icon style (user): 1 = XMB Style (default): every app an 80x45 card; 0 = Vita Style, exactly as main */
+static int s_store_row; /* XMB Settings > Display > Switcher shortcuts (issue #23): 1 = Shown, the PS Store row (QLInstaller's shortcuts) left as SceShell draws it */
 static int s_oled; /* XMB Settings > Display > OLED care (user, PCH-1000 burn-in): clock drifts and fades, Idle dim never Off */
 static const int k_idle_s[5] = {0, 30, 60, 300, 600};
 static const char *const k_idle_name[5] = {"Off", "30 seconds", "1 minute", "5 minutes", "10 minutes"};
@@ -514,7 +515,7 @@ static void load_theme_icons(void);
 static void cat_hd_update(void);
 static void glow_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
-#define CFG_ROWS 28 /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
+#define CFG_ROWS 29 /* + Switcher shortcuts (28, issue #23) */ /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
 #define ROM_CONSOLES 34 /* +ScummVM, PICO-8, RPG Maker, Flash (0.3.1) */ /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
 #define EMU_LEN 24 /* "@mednafen_pce_fast" (Emu4Vita++ core) + NUL */
 /* with ROMs shown, one "<console> emulator" row per console follows */
@@ -1292,14 +1293,14 @@ static int cfg_group_rows(int g, short *out) {
             for (int k = 0; k < NSYS; k++) out[n++] = (short)(INFO_SYS + k);
         return n;
     }
-    static const signed char rows[NGROUPS - 2][10] = {
+    static const signed char rows[NGROUPS - 2][12] = {
         {1, 20, -1},          /* Wave colour, Icons (Wave on/off removed: user, test10, it never worked) */
         {0, 14, 2, 16, -1},   /* Start in, Arrange, Show / Hide, Custom categories */
-        {10, 27, 19, 12, 13, 23, 24, 22, 21, -1}, /* Sort, Scroll animation, Game info line, Battery, Idle dim, X button, Icon style, OLED care, Debug log */
+        {10, 27, 19, 12, 13, 23, 24, 22, 28, 21, -1}, /* Sort, Scroll animation, Game info line, Battery, Idle dim, X button, Icon style, OLED care, Switcher shortcuts, Debug log */
         {9, 11, -1},          /* Sounds, Volume */
         {15, -1}};            /* ROMs, then one emulator row per console */
     int n = 0;
-    for (int i = 0; i < 10 && rows[g][i] >= 0; i++) out[n++] = (short)rows[g][i];
+    for (int i = 0; i < 12 && rows[g][i] >= 0; i++) out[n++] = (short)rows[g][i];
     if (g == G_ROMS && s_roms_on) {
         int any = 0;
         for (int c = 0; c < ROM_CONSOLES; c++) any |= s_rom_seen[c] > 0;
@@ -3614,6 +3615,7 @@ static void save_settings_now(void) {
     }
     if (s_sub_off) n += sceClibSnprintf(b + n, sizeof b - n, "subline 0\n");
     if (s_oled) n += sceClibSnprintf(b + n, sizeof b - n, "oled 1\n");
+    if (s_store_row) n += sceClibSnprintf(b + n, sizeof b - n, "storerow 1\n");
     if (s_la_skip) n += sceClibSnprintf(b + n, sizeof b - n, "laskip 1\n");
     if (!s_icon_card) n += sceClibSnprintf(b + n, sizeof b - n, "iconvita 1\n");
     if (s_icon_set) n += sceClibSnprintf(b + n, sizeof b - n, "icons theme\n");
@@ -3657,6 +3659,7 @@ static void load_settings(void) {
         if (sceClibStrncmp(l, "roms ", 5) == 0) s_roms_on = l[5] == '1';
         if (sceClibStrncmp(l, "subline 0", 9) == 0) s_sub_off = 1;
         if (sceClibStrncmp(l, "oled 1", 6) == 0) s_oled = 1;
+        if (sceClibStrncmp(l, "storerow 1", 10) == 0) s_store_row = 1;
         if (sceClibStrncmp(l, "laskip 1", 8) == 0) s_la_skip = 1;
         if (sceClibStrncmp(l, "iconvita 1", 10) == 0) s_icon_card = 0;
         if (sceClibStrncmp(l, "icons theme", 11) == 0) s_icon_set = 1;
@@ -3940,6 +3943,9 @@ static void cfg_line(int r, wchar_t *line) {
     } else if (r == 23) {
         w_copy(line, 64, L"X button:  ");
         w_cat_ascii(line, 64, s_la_skip ? "Starts the game" : "Opens LiveArea");
+    } else if (r == 28) {
+        w_copy(line, 64, L"Switcher shortcuts:  ");
+        w_cat_ascii(line, 64, s_store_row ? "Shown" : "Hidden");
     } else if (r == 22) {
         w_copy(line, 64, L"OLED care:  ");
         w_cat_ascii(line, 64, s_oled ? "On" : "Off");
@@ -4563,7 +4569,7 @@ static void wave_preview(void) {
 static void reset_all_settings(void) {
     int roms = s_roms_on;
     s_start_cat = -1, s_sort = 0, s_vol_level = 2, s_anim_opt = 0, s_bat_on = 1, s_idle_opt = 1, s_roms_on = 0, s_sfx_on = 1;
-    s_sub_off = 0, s_wave_preset = 1, s_log_verbose = 0, s_oled = 0, s_la_skip = 0;
+    s_sub_off = 0, s_wave_preset = 1, s_log_verbose = 0, s_oled = 0, s_la_skip = 0, s_store_row = 0;
     if (!s_icon_card) s_icon_card = 1, icons_restyle();
     if (s_icon_set) s_icon_set = 0, s_icon_restart = 1;
     wave_set_ribbon_off(0);
@@ -4732,6 +4738,10 @@ static void cfg_activate(int r) {
         s_la_skip = !s_la_skip;
         save_settings();
         xs_log("settings: X button %s", s_la_skip ? "starts games directly (Triangle > Open LiveArea for the LiveArea)" : "opens the LiveArea");
+    } else if (r == 28) {
+        s_store_row = !s_store_row;
+        save_settings();
+        xs_log("settings: store row %s (issue #23)", s_store_row ? "shown: the PS button's bottom row (PS Store, or QLInstaller's shortcuts) stays as SceShell draws it" : "hidden: see-through and untouchable");
     } else if (r == 22) {
         s_oled = !s_oled;
         save_settings();
@@ -6210,16 +6220,42 @@ static void ps_switch_poll(float x0) {
  * (user: PS on the switcher sometimes left the XMB drawn over the cards).
  * If it is still visible 1 s after the switcher closed, SceShell doesn't
  * hide it on close: stop trusting it. */
+/* issue #23 (Switcher shortcuts: Shown): the row is still read as the
+ * switcher signal, but left drawn and touchable. Its touch bits are kept
+ * from before the first masking (plane + its buttons), so switching to
+ * Shown gives them back without a restart. */
 static void hide_store_row(ui::Widget *strip) {
+    static uint32_t saved[5];
+    static int have_saved;
+    const uint32_t tp = ui::EV_TOUCH | ui::EV_POINT;
     s_row_vis = 0;
     for (int i = 0; i < strip->GetChildrenNum(); i++) {
         ui::Widget *w = strip->GetChild(i);
         if (!w || w->GetName().GetIDHash() != HASH_STORE_ROW || !w->IsVisible()) continue;
         s_row_vis = 1;
+        int nc = w->GetChildrenNum() < 4 ? w->GetChildrenNum() : 4;
+        if (s_store_row) {
+            if (have_saved) {
+                w->SetMetaAlpha(1.0f);
+                HandlerMask::bits(w) |= saved[0];
+                for (int k = 0; k < nc; k++)
+                    if (ui::Widget *c = w->GetChild(k)) HandlerMask::bits(c) |= saved[k + 1];
+                have_saved = 0;
+                xs_log("switcher: store row %08X shown again (issue #23)", HASH_STORE_ROW);
+            }
+            static int logged_on;
+            if (!logged_on++) xs_log("switcher: store row %08X left shown (Switcher shortcuts: Shown, issue #23)", HASH_STORE_ROW);
+            continue;
+        }
+        if (!have_saved) {
+            saved[0] = HandlerMask::bits(w) & tp;
+            for (int k = 0; k < nc; k++) saved[k + 1] = w->GetChild(k) ? HandlerMask::bits(w->GetChild(k)) & tp : 0;
+            have_saved = 1;
+        }
         w->SetMetaAlpha(0.0f);
-        HandlerMask::bits(w) &= ~(uint32_t)(ui::EV_TOUCH | ui::EV_POINT);
+        HandlerMask::bits(w) &= ~tp;
         for (int k = 0; k < w->GetChildrenNum(); k++)
-            if (ui::Widget *c = w->GetChild(k)) HandlerMask::bits(c) &= ~(uint32_t)(ui::EV_TOUCH | ui::EV_POINT);
+            if (ui::Widget *c = w->GetChild(k)) HandlerMask::bits(c) &= ~tp;
         static int logged;
         if (logged++ < 2) xs_log("switcher: store row %08X see-through", HASH_STORE_ROW);
     }
