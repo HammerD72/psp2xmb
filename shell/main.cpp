@@ -1143,13 +1143,15 @@ static uint64_t s_drv_size[NDRV][2]; /* total, free; 0 total = not there (96 B) 
 static void storage_read(void) {
     int shown = 0;
     for (int d = 0; d < NDRV; d++) {
-        uint64_t info[4] = {0, 0, 0, 0}; /* SceIoDevInfo: max_size, free_size, cluster, unk */
-        int r = sceIoDevctl(k_drv[d][0], 0x3001, NULL, 0, info, sizeof info);
+        /* SceIoDevInfo is exactly 0x18 bytes (max_size, free_size, cluster, unk);
+         * 0.3.0 passed 32 and every drive failed on hardware */
+        uint64_t info[3] = {0, 0, 0};
+        int r = sceIoDevctl(k_drv[d][0], 0x3001, NULL, 0, info, 0x18);
         s_drv_size[d][0] = r >= 0 ? info[0] : 0;
         s_drv_size[d][1] = r >= 0 ? info[1] : 0;
         shown += s_drv_size[d][0] > 0;
-        xs_log("storage: %s %s, %u MB free of %u MB", k_drv[d][0], r >= 0 ? "ok" : "not there", (unsigned)(info[1] >> 20),
-               (unsigned)(info[0] >> 20));
+        xs_log("storage: %s %s (0x%08X), %u MB free of %u MB (24-byte devinfo)", k_drv[d][0], r >= 0 ? "ok" : "not there",
+               (unsigned)r, (unsigned)(info[1] >> 20), (unsigned)(info[0] >> 20));
     }
     xs_log("storage: %d drives listed, read once on open", shown);
 }
