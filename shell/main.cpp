@@ -3502,19 +3502,32 @@ static int s_settings_dirty;
 static uint64_t s_settings_t;
 static void save_settings_now(void);
 static void save_settings(void) { s_settings_dirty = 1, s_settings_t = now_us(); }
+/* settings.txt goes out in pieces: once the buffer is 3/4 full it is
+ * written and reused, so no number of emu / custom colour lines can run past
+ * it (every stretch between two calls is under 256 bytes) */
+#define SETTINGS_CHUNK 1024
+static int settings_room(SceUID fd, char *b, int n, int *total) {
+    if (n <= SETTINGS_CHUNK - 256) return n;
+    if (fd >= 0) sceIoWrite(fd, b, n);
+    *total += n;
+    return 0;
+}
 static void save_settings_now(void) {
     s_settings_dirty = 0;
-    char b[1024]; /* + one emu line per console, + custom categories */
-    int n = 0;
+    char b[SETTINGS_CHUNK];
+    int n = 0, total = 0;
+    SceUID fd = sceIoOpen(XS_SETTINGS_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd < 0) return;
     for (int c = 0; c < NCAT; c++)
         if (s_cat_hidden[c]) n += sceClibSnprintf(b + n, sizeof b - n, "hide %c\n", (char)('0' + c));
     if (s_start_cat < 0) n += sceClibSnprintf(b + n, sizeof b - n, "start_cat -1\n");
     else n += sceClibSnprintf(b + n, sizeof b - n, "start_cat %c\n", (char)('0' + s_start_cat));
     for (int j = 0; j < UCATS; j++) /* "ucat <slot> <icon> <name>" */
-        if (cat_exists(NCAT_FIXED + j))
+        if (n = settings_room(fd, b, n, &total), cat_exists(NCAT_FIXED + j))
             n += sceClibSnprintf(b + n, sizeof b - n, "ucat %c %c %s\n", (char)('0' + NCAT_FIXED + j), (char)('0' + s_ucat_icon[j]), s_ucat_name[j]);
     n += sceClibSnprintf(b + n, sizeof b - n, "wave %s\n", wave_preset_key(s_wave_preset));
     for (int k = 0; k < 3 && s_wavec; k++) {
+        n = settings_room(fd, b, n, &total);
         n += sceClibSnprintf(b + n, sizeof b - n, "wavec %d ", k);
         for (int j = 0; j < WC; j++) n += sceClibSnprintf(b + n, sizeof b - n, "%02x", s_wavec[k * WC + j]);
         b[n++] = 10;
@@ -3525,25 +3538,27 @@ static void save_settings_now(void) {
     if (!s_icon_card) n += sceClibSnprintf(b + n, sizeof b - n, "iconvita 1\n");
     if (s_icon_set) n += sceClibSnprintf(b + n, sizeof b - n, "icons theme\n");
     if (s_log_verbose) n += sceClibSnprintf(b + n, sizeof b - n, "log debug\n");
+    n = settings_room(fd, b, n, &total);
     n += sceClibSnprintf(b + n, sizeof b - n, "sfx %d\n", s_sfx_on);
     n += sceClibSnprintf(b + n, sizeof b - n, "sort %d\nvolume %d\nbattery %d\nidle %d\n", s_sort, s_vol_level, s_bat_on, s_idle_opt);
     n += sceClibSnprintf(b + n, sizeof b - n, "roms %d\n", s_roms_on);
     if (s_anim_opt) n += sceClibSnprintf(b + n, sizeof b - n, "anim %d\n", s_anim_opt);
     if (s_select_act) n += sceClibSnprintf(b + n, sizeof b - n, "select %s\n", s_select_act);
     for (int c = 0; c < ROM_CONSOLES; c++)
-        if (s_emu[c][0]) n += sceClibSnprintf(b + n, sizeof b - n, "emu %d %s\n", c, s_emu[c]);
+        if (n = settings_room(fd, b, n, &total), s_emu[c][0]) n += sceClibSnprintf(b + n, sizeof b - n, "emu %d %s\n", c, s_emu[c]);
+    n = settings_room(fd, b, n, &total);
     n += sceClibSnprintf(b + n, sizeof b - n, "order ");
     for (int r = 0; r < NCAT; r++) b[n++] = (char)('0' + cat_at_rank(r));
     b[n++] = '\n';
-    SceUID fd = sceIoOpen(XS_SETTINGS_PATH, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
-    if (fd >= 0) sceIoWrite(fd, b, n), sceIoClose(fd);
+    sceIoWrite(fd, b, n), sceIoClose(fd);
+    total += n;
+    static int logged;
+    if (!logged++) xs_log("settings: saved in pieces through a %d-byte buffer (%d bytes)", SETTINGS_CHUNK, total);
 }
 static void load_settings(void) {
-    char b[1024] = {0}; /* as written: it was 384, the end (order) got cut */
-    SceUID fd = sceIoOpen(XS_SETTINGS_PATH, SCE_O_RDONLY, 0);
-    if (fd < 0) return;
-    sceIoRead(fd, b, sizeof b - 1);
-    sceIoClose(fd);
+    int bn = 0; /* the whole file (paf heap, + NUL), freed below: 1 KB on the stack cut the end (order) off */
+    char *b = (char *)read_whole(XS_SETTINGS_PATH, &bn, 16 * 1024);
+    if (!b) return;
     for (char *l = b; *l; l++)
         if (l[0] == 'h' && l[1] == 'i' && l[2] == 'd' && l[3] == 'e' && l[4] == ' ' && l[5] >= '0' && l[5] < '0' + NCAT &&
             l[5] != '0' && l[5] != '4')
@@ -3635,6 +3650,8 @@ static void load_settings(void) {
                 char e = l[5 + n];
                 if (!k[n] && (e == '\n' || e == '\r' || e == ' ' || !e)) s_wave_preset = i;
             }
+    xs_log("settings: %d bytes read whole", bn);
+    sce_paf_free(b);
 }
 
 static int hidden_count(void) {
