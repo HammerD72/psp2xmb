@@ -377,7 +377,7 @@ static Anim s_fold_anim; /* 0 = category list, 1 = a folder open */
  * everything but the selected item, category and the panel itself */
 static float s_dim;
 static int s_opt_open; /* the Options / XMB Settings panel is up */
-#define DIM_FADE 0.65f /* unselected icons/text keep 35% of their alpha at full dim */
+#define DIM_FADE 0.30f /* unselected icons/text keep 70% of their alpha at full dim (user, PS3 shots: the XMB behind the Triangle menu barely darkens; was 35%) */
 
 /* ---------- Game: installed apps (ux0:app) ---------- */
 
@@ -2976,7 +2976,9 @@ static void update_dim(void) {
     if (fabs_(target - s_dim) < 0.01f) s_dim = target;
     if (s_dim_plane && s_dim != drawn) {
         drawn = s_dim;
-        s_dim_plane->SetColor(0.0f, 0.0f, 0.0f, 0.45f * s_dim);
+        s_dim_plane->SetColor(0.0f, 0.0f, 0.0f, 0.12f * s_dim); /* was 45%: "too on the nose" (user) */
+        static int logged;
+        if (s_dim >= 1.0f && !logged++) xs_log("triangle menu: background dim 12%%, other items keep %d%% (PS3)", (int)((1.0f - DIM_FADE) * 100.0f + 0.5f));
     }
 }
 
