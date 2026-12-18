@@ -6,7 +6,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
 endif()
 # The one place the version lives: the log banner and anything else that shows it
 # read PSP2XMB_VERSION; the numbers are there for comparing versions (updater).
-project(psp2xmb VERSION 0.3.1 LANGUAGES C CXX ASM)
+project(psp2xmb VERSION 0.3.2 LANGUAGES C CXX ASM)
 # taihen's TAI_CONTINUE needs K&R-style casts, which C23 rejects.
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_EXTENSIONS ON)
