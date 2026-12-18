@@ -27,9 +27,14 @@ def lerp(a, b, t): return tuple(a[i] + (b[i] - a[i]) * t for i in range(4))
 def erf_cdf(x, sigma):  # how much of a blurred edge covers x
     return 0.5 * (1 + math.erf(x / (sigma * math.sqrt(2))))
 
+FEATHER = .45  # user (test 48): the lighter band by the line ended in a hard edge
+               # (the old 0..15% linear ramp then a kink at 57 px). Now one
+               # smoothstep from s0 to s2 over the first 45% (~170 px): no kink.
+
 def gradient(p):  # p: 0..1 across the panel
-    s0, s1, s2 = (20/255, 20/255, 25/255, .65), (5/255, 5/255, 8/255, .90), (0, 0, 0, .95)
-    g = lerp(s0, s1, p / .15) if p < .15 else lerp(s1, s2, (p - .15) / .85)
+    s0, s2 = (20/255, 20/255, 25/255, .65), (0, 0, 0, .95)
+    t = min(p / FEATHER, 1.0)
+    g = lerp(s0, s2, t * t * (3 - 2 * t))
     return (g[0] * 4, g[1] * 4, g[2] * 4, g[3])
 
 row = []

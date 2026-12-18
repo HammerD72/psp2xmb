@@ -7857,7 +7857,7 @@ static void open_page(void) {
         s_opt_div[k] = s_page->FindChild(id);
         if (s_opt_div[k]) s_opt_div[k]->SetColor(1.0f, 1.0f, 1.0f, 0.0f), divs_found++;
     }
-    xs_log("options panel: %d dividers, selection glow in the colourway's hue (96x24 PNG, 8-18%%)", divs_found);
+    xs_log("options panel: %d dividers, selection glow in the colourway's hue (96x24 PNG, 8-18%%); panel texture: smooth gradient, no edge at 57 px (rco test 51)", divs_found);
     s_opt_glow = s_page->FindChild("xmb_opt_glow");
     if (s_opt_glow) s_opt_glow->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
     xs_log("row glow %s", s_opt_glow ? "found" : "missing (old rco?)");
