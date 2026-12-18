@@ -1651,6 +1651,8 @@ static int apps_cache_drop(uint32_t key) {
  * less than now). keep: the apps already listed are copied over (ROMs found
  * during the scan grow it 64 at a time); else only the two side tables keep
  * theirs (folders survive a rescan). 0 when there is no room */
+static int heap_free_kb(void);
+static int s_heap_roms_kb; /* paf heap the last ROM scan took (KB), for the boot heap line */
 static int apps_grow(int cap, int keep) {
     if (cap > MAX_APPS) cap = MAX_APPS;
     if (s_apps && cap <= s_app_cap) return 1;
@@ -1712,7 +1714,9 @@ static void scan_apps(void) {
     }
     s_apps_key = key;
     if (s_roms_on) {
+        int h0 = heap_free_kb();
         scan_roms();
+        s_heap_roms_kb = h0 - heap_free_kb();
         xs_log("apps: room %d after the ROMs (%d used, %d KB)", s_app_cap, s_app_count + 1, (int)((sizeof(App) + 3) * s_app_cap) >> 10);
     }
     else if (s_rom_pool) { /* ROMs turned off: their paths go, no ROM entry is left to use them */
@@ -3629,7 +3633,7 @@ static void save_settings_now(void) {
     sceIoWrite(fd, b, n), sceIoClose(fd);
     total += n;
     static int logged;
-    if (!logged++) xs_log("settings: saved in pieces through a %d-byte buffer (%d bytes)", SETTINGS_CHUNK, total);
+    if (!logged++) xs_log("mem: settings.txt saved in pieces through a %d-byte buffer (%d bytes)", SETTINGS_CHUNK, total);
 }
 static void load_settings(void) {
     int bn = 0; /* the whole file (paf heap, + NUL), freed below: 1 KB on the stack cut the end (order) off */
@@ -6704,12 +6708,19 @@ extern "C" void xs_heap_sample(void) {
  * session on the first trip away from home; the cache thread logs its own */
 extern "C" int sceKernelGetThreadStackFreeSize(SceUID thid);
 extern "C" int sfx_thread_id(void);
+/* the stack size the kernel really gave a thread (bytes), or -1: the free
+ * counts read more than the 8 / 12 KB asked for, so the size is read too */
+static int stack_size(SceUID id) {
+    SceKernelThreadInfo ti;
+    sceClibMemset(&ti, 0, sizeof ti);
+    ti.size = sizeof ti;
+    return id >= 0 && sceKernelGetThreadInfo(id, &ti) >= 0 ? (int)ti.stackSize : -1;
+}
 static void stack_report(void) {
     SceUID id[3] = {s_tid_log, s_tid_pf, (SceUID)sfx_thread_id()};
-    int kb[3] = {8, 8, 12}, fr[3];
-    for (int i = 0; i < 3; i++) fr[i] = id[i] >= 0 ? sceKernelGetThreadStackFreeSize(id[i]) : -1;
-    xs_log("stack: free of each stack - log %d of %d KB, icon prefetch %d of %d KB, sounds %d of %d KB (bytes: %d %d %d)", fr[0] >> 10, kb[0],
-           fr[1] >> 10, kb[1], fr[2] >> 10, kb[2], fr[0], fr[1], fr[2]);
+    int sz[3], fr[3];
+    for (int i = 0; i < 3; i++) fr[i] = id[i] >= 0 ? sceKernelGetThreadStackFreeSize(id[i]) : -1, sz[i] = stack_size(id[i]);
+    xs_log("stack: free / real size (bytes; asked 8, 8, 12 KB) - log %d / %d, icon prefetch %d / %d, sounds %d / %d", fr[0], sz[0], fr[1], sz[1], fr[2], sz[2]);
 }
 static int s_mem_last[3];
 static void log_mem(const char *tag, int force) {
@@ -6809,6 +6820,7 @@ static void hide_boot_notice(void) {
     }
 }
 
+static int s_heap_step[6]; /* paf heap free (KB) at each boot step, logged once */
 static void frame(void *arg) {
     (void)arg;
     hide_boot_notice();
@@ -6818,12 +6830,16 @@ static void frame(void *arg) {
     if (s_bubbles_hidden && !boot_done && ++frames >= 8) { /* was 30 frames */
         boot_done = 1;
         uint64_t t0 = now_us();
+        s_heap_step[0] = heap_free_kb();
         load_settings();
         read_button_assign();
+        s_heap_step[1] = heap_free_kb();
         uint64_t t1 = now_us();
         scan_apps();
+        s_heap_step[2] = heap_free_kb();
         uint64_t t2 = now_us();
         load_state();
+        s_heap_step[3] = heap_free_kb();
         start_cache_thread();
         /* SceShell's own boot spinner ran 47 s on the video (roms on, 160 listed):
          * how long our part on its main thread takes */
@@ -6832,14 +6848,24 @@ static void frame(void *arg) {
     }
     if (boot_done && s_page && !s_theme_loaded) {
         s_theme_loaded = 1;
+        s_heap_step[4] = heap_free_kb();
         load_theme_icons();
         for (int c = NCAT_FIXED; c < NCAT; c++) ucat_tex(c); /* after the theme: they borrow its icons */
+        s_heap_step[5] = heap_free_kb();
         xs_stage("theme done");
         wave_boot_apply(0.0f); /* again: SceShell reloads its wave values after plugin start (a4b9f00 log) */
         sceIoRemove(GUARD_PATH); /* all steps passed: clear the boot guard */
         log_mem("boot", 1);
         start_log_thread();
         sfx_start();
+        { /* user: where the paf heap goes at boot, step by step (KB taken; < 0 = given back).
+           * "between" is SceShell's own work and the cache thread's decoding
+           * from the state step to the theme step (frames pass in between) */
+            int s[6], h = heap_free_kb();
+            for (int i = 0; i < 6; i++) s[i] = s_heap_step[i];
+            xs_log("mem: heap at boot, %d KB free at start; settings %d, apps %d (ROMs %d of it), state %d, between %d, theme icons %d, wave+log+sounds %d; %d KB free now",
+                   s[0], s[0] - s[1], s[1] - s[2], s_heap_roms_kb, s[2] - s[3], s[3] - s[4], s[4] - s[5], s[5] - h, h);
+        }
     }
     { /* the boot apply ran before SceShell had a wave up (log: current wave 32):
        * SceShell then loads its own (blue) wave, so the preset is shown again
@@ -7294,7 +7320,7 @@ static int convert_to_cache(const char *path, const char *cache_name, int shrink
         int fw = iw / 64, fh = ih / 64, f = fw < fh ? fw : fh;
         if (f > 1) {
             static int logged;
-            if (!logged++) xs_log("png %s: %dx%d decoded at 1/%d (%d KB of pixels, not %d)", path, iw, ih, f, (iw / f) * (ih / f) * 4 >> 10, iw * ih * 4 >> 10);
+            if (!logged++) xs_log("mem: png %s, %dx%d decoded at 1/%d (%d KB of pixels, not %d)", path, iw, ih, f, (iw / f) * (ih / f) * 4 >> 10, iw * ih * 4 >> 10);
             shrink = f;
         }
     }
@@ -8140,7 +8166,10 @@ static int cache_thread(SceSize, void *) {
         }
     cache_done_save();
     if (s_cards_relang) write_file(CACHE_DIR "lang.txt", la_lang(), sceClibStrnlen(la_lang(), 8)), s_cards_relang = 0;
-    xs_log("stack: cache thread %d of 64 KB free after a full pass", sceKernelGetThreadStackFreeSize(0) >> 10);
+    { /* its own id, not 0 (0 read 239 KB free of 64) */
+        SceUID me = sceKernelGetThreadId();
+        xs_log("stack: cache thread %d bytes free of %d (asked 64 KB) after a full pass", sceKernelGetThreadStackFreeSize(me), stack_size(me));
+    }
     s_cache_done = 1;
     xs_log("cache thread: %d files checked (new icons: %d, circle-cropped)", made, s_icons_kept);
     xs_log("cards: %d new from LiveArea Start images, %d new from the app's icon on a dark card, %d failed, %d sharp 160x90 copies (decoded in paf's heap, never the texture pool)",

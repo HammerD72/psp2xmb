@@ -137,7 +137,7 @@ uint8_t *png_decode_rgba(uint8_t *data, int len, int *w_out, int *h_out, int shr
             p = next;
         }
         static int logged;
-        if (!logged++) xs_log("png: packed data joined in the file buffer, no copy (%d KB saved on this one)", idat_total >> 10);
+        if (!logged++) xs_log("mem: png packed data joined in the file buffer, no copy (%d KB saved on this one)", idat_total >> 10);
     }
     uint8_t *raw = (uint8_t *)sce_paf_malloc(raw_size);
     uint8_t *out = (uint8_t *)sce_paf_malloc(ow * oh * 4);
