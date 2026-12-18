@@ -18,7 +18,7 @@
 
 ## Folders
 - `shell/`: the plugin (main.cpp UI + logic, boot.c hooks, png.cpp decode/encode, rco/ resources)
-- `probe/`: xmbprobe read-only UI mapper (user + kernel helper)
+- `probe/`: xmbprobe read-only UI mapper (user + kernel helper); `probe/kbd/`: kbdprobe, Bluetooth keyboard reader test
 - `tools/`: setup_paf.sh (toolchain), ps3_icons.py (icons -> gxt; needs Sony's psp2gxt.exe, not in git)
 - `scripts/`: build.sh, map_repo.py
 - `state/`: verified facts, locked decisions, timeline (HOT above `---`)

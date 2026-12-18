@@ -39,6 +39,7 @@ jobs:
         run: |
           export PATH=$PWD/.toolchain/psp2cxml-tool/mbuild:$PATH
           cmake -S probe -B build/probe && cmake --build build/probe
+          cmake -S probe/kbd -B build/kbdprobe && cmake --build build/kbdprobe
           cmake -S shell -B build/shell && cmake --build build/shell
 
       - name: Release layout (copy ur0/ to the Vita's ur0:)
@@ -61,3 +62,10 @@ jobs:
           path: |
             build/probe/xmbprobe.suprx
             build/probe/xmbprobe.skprx
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kbdprobe
+          path: |
+            build/kbdprobe/kbdprobe.suprx
+            probe/kbd/README.md

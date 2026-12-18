@@ -50,6 +50,11 @@ Use: find the symbol here, then read ~40 lines around file:line. Never read whol
 - **globals**: g_type_addr:99, g_lock:103, g_buf:104, g_len:105, g_lines:106, g_nodes:211, g_nev:250, g_t0:251, u_hooks:283, g_logged:377, g_stop:437
 - **defines**: LOG_PATH "ux0:data/xmbprobe.log":32, GUARD_PATH "ux0:data/xmbprobe.boot":33, PAF_MOD "ScePaf":50, LIB_TOPLEVEL 0x4D9A9DD0:51, LIB_WIDGET 0x073F8C68:52, NID_FIND 0x004D98CC:53, NID_LOADSYNC 0xBE479650:54, NID_LOADASYNC 0xF702E40A:55, NID_PAGEOPEN_ID 0x30B442D9:56, NID_PAGEOPEN_EL 0x4B5FE871:57, NID_PAGECLOSE_ID 0x3FE812F6:58, NID_PAGECLOSE_EL 0x7AA8DE18:59, NID_PAGECLOSEALL 0xF9639E7F:60, W_POS 0x28:70, W_SIZE 0x48:71, W_NAME 0x140:72, W_PARENT 0x168:73, W_CHILDREN 0x170:74, IP_NAME 0x00:75, IP_CALLER 0x0C:76, IP_RESOURCE 0x2C:77, NTYPES (sizeof k_types / sizeof k_typ:98, MAX_LINES 60000:107, MAX_EV 512:240, NHOOKS 7:282
 
+## probe/kbd/kbdprobe.c (332 lines)
+- **functions**: memset:47, memcpy:52, flush_locked:67, lg:77, lg_flush:97, file_exists:103, key_name:113, describe:140, raw_hex:154, same_keys:160, log_report:164, read_thread:176, probe_thread:207, module_start:294, module_stop:326
+- **globals**: g_lock:61, g_buf:62, g_t0:64, g_stop:65, g_handle:173
+- **defines**: LOG_PATH "ux0:data/kbdprobe.log":36, GUARD_PATH "ux0:data/kbdprobe.boot":37, READ_FLAG "ux0:data/kbdprobe.read":38, START_DELAY_US (20 * 1000000):40, GUARD_CLEAR_US (60 * 1000000):41, POLL_US 16000:42, ENUM_EVERY_US 1000000:43, MAX_LINES 20000:44
+
 ## tools/make_bolt.py (50 lines)
 - **functions**: inside:11, cover:19, chunk:45
 
