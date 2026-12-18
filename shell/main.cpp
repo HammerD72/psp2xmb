@@ -5736,8 +5736,11 @@ static void handle_input(void) {
         arrange_input(pressed | panel_repeat(pad.buttons, pressed));
         return;
     }
-    if (s_carry >= 0) {
-        carry_input(pressed | stick_new);
+    if (s_carry >= 0) { /* 0.3.1 (user): a held direction repeats as the cursor does (now, +300 ms, every 50 ms), its click with it */
+        unsigned held = panel_repeat(pad.buttons | stick, pressed | stick_new);
+        static int logged;
+        if ((held & ~(pressed | stick_new)) && !logged++) xs_log("move: held direction repeats (PS3 key repeat)");
+        carry_input(pressed | stick_new | held);
         return;
     }
     if (pressed & SCE_CTRL_SQUARE) {
@@ -5778,9 +5781,16 @@ static void handle_input(void) {
         return;
     }
 
-    if (pressed & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER)) {
+    /* L / R: 5 rows a step; held, they repeat as the cursor does (0.3.1, user) */
+    static Rep rep_lr;
+    int lr = pad.buttons & SCE_CTRL_RTRIGGER ? 1 : pad.buttons & SCE_CTRL_LTRIGGER ? -1 : 0;
+    if (pressed & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER)) rep_lr.dir = 0;
+    if (lr) {
+        if (!rep_axis(rep_lr, lr, now_us(), 'T')) return;
+        static int logged;
+        if (rep_lr.last == 1 && !logged++) xs_log("L/R: held, 5 rows every 50 ms after 300 ms (PS3 key repeat)");
         int n = view_n();
-        int it = s_item + ((pressed & SCE_CTRL_RTRIGGER) ? 5 : -5);
+        int it = s_item + (lr > 0 ? 5 : -5);
         if (it < 0) it = 0;
         if (it > n - 1) it = n > 0 ? n - 1 : 0;
         if (it != s_item) s_item = it, s_rest_frames = 0, anim_go(&s_item_anim, (float)it, NAV_MS(ITEM_ANIM_MS)), sfx_play(SFX_CURSOR);
