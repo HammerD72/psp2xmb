@@ -73,7 +73,7 @@ static volatile int s_log_len, s_log_lock, s_log_dropped;
 static int s_log_verbose;
 static int log_important(const char *l) {
     static const char *const k[] = {"fail", "error", "crash", "cannot", "missing", "not loaded", "disabled",
-                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "storage:", "system info:"};
+                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "console icons:", "storage:", "system info:"};
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
         if (sceClibStrstr(l, k[i])) return 1;
     return 0;
@@ -2132,7 +2132,45 @@ static void list_meta(float m, float label) {
     if (s_empty) s_empty->SetMetaAlpha(m);
     if (s_label) s_label->SetMetaAlpha(label);
 }
+/* console folder icons (0.3.1): con_<n>.png from the cache, loaded when a
+ * console folder's row is bound, 8 at most (16 KB each, own pool), all let go
+ * once Emulators isn't selected */
+static char s_con_ok[ROM_CONSOLES]; /* con_<n>.png is in the cache (cache thread sets it) */
+static intrusive_ptr<graph::Surface> *s_con_tex;
+static int s_con_n;
+static int console_folder(int id);
+static intrusive_ptr<graph::Surface> load_png_file(const char *path);
+static intrusive_ptr<graph::Surface> *con_tex(int id) {
+    if (s_selected != CAT_EMULATORS || !console_folder(id)) return NULL;
+    int c = 0;
+    while (c < NCORES && sceClibStrncmp(s_folder_name[id - 1], k_cores[c].name, FOLDER_NAME)) c++;
+    if (c >= NCORES || !s_con_ok[c]) return NULL;
+    if (!s_con_tex) {
+        s_con_tex = (intrusive_ptr<graph::Surface> *)sce_paf_malloc(sizeof *s_con_tex * ROM_CONSOLES);
+        if (!s_con_tex) return NULL;
+        sce_paf_memset(s_con_tex, 0, sizeof *s_con_tex * ROM_CONSOLES);
+    }
+    if (!s_con_tex[c].get()) {
+        if (s_con_n >= 8) return NULL;
+        char p[48];
+        sceClibSnprintf(p, sizeof p, CACHE_DIR "con_%d.png", c);
+        s_con_tex[c] = load_png_file(p);
+        if (!s_con_tex[c].get()) {
+            s_con_ok[c] = 0;
+            xs_log("console icons: %s did not load, folder icon", p);
+            return NULL;
+        }
+        if (!s_con_n++) xs_log("console icons: %s on its folder row (%d x %d)", k_cores[c].name, s_con_tex[c]->GetWidth(), s_con_tex[c]->GetHeight());
+    }
+    return &s_con_tex[c];
+}
+static void con_release(void) {
+    if (!s_con_n || !s_con_tex) return;
+    for (int c = 0; c < ROM_CONSOLES; c++) s_con_tex[c] = intrusive_ptr<graph::Surface>();
+    s_con_n = 0;
+}
 static void layout_items(void) {
+    if (s_selected != CAT_EMULATORS) con_release();
     static int bound[ITEM_SLOTS];
     static char icon_ok[ITEM_SLOTS]; /* the row shows its own app's icon */
     static uint64_t fade_t[ITEM_SLOTS]; /* PS3: a freshly read icon fades in over 150 ms */
@@ -2407,7 +2445,9 @@ static void layout_items(void) {
                 w[q] = 0;
                 if (t) t->SetString(paf::wstring(w));
                 if (s_folder_tex && !s_folder_tex->get() && s_crumb_icon) s_crumb_icon->GetTexture(*s_folder_tex); /* loaded late? */
-                if (ic && s_folder_tex && s_folder_tex->get()) ic->SetTexture(*folder_tex());
+                intrusive_ptr<graph::Surface> *ct = ic ? con_tex(i - MAX_APPS) : NULL;
+                if (ct) ic->SetTexture(*ct); /* a console folder's own icon */
+                else if (ic && s_folder_tex && s_folder_tex->get()) ic->SetTexture(*folder_tex());
                 else if (ic && s_cat[s_selected]) { /* no folder art: the category's icon, never a stale game icon */
                     intrusive_ptr<graph::Surface> c;
                     s_cat[s_selected]->GetTexture(c);
@@ -7763,6 +7803,63 @@ static void sys_icon_copy(int i, const char *path, const char *name) {
  * the 10-slot icon cache like any game: nothing more held, however many ROMs.
  * Sources over 256 x 256 or 256 KB are skipped (the decoder holds the whole
  * image for a moment: 256 KB at most). */
+static uint64_t dt_key(const SceDateTime &t) {
+    return t.year * 10000000000ull + t.month * 100000000ull + t.day * 1000000ull + t.hour * 10000ull + t.minute * 100ull + t.second;
+}
+static int png_small(const char *p, const SceIoStat &st) { /* 256 x 256 and 256 KB at most (header only) */
+    uint8_t hd[24];
+    int w = 0, h = 0;
+    SceUID fd = sceIoOpen(p, SCE_O_RDONLY, 0);
+    if (fd >= 0) {
+        if (sceIoRead(fd, hd, 24) == 24) w = hd[18] << 8 | hd[19], h = hd[22] << 8 | hd[23];
+        sceIoClose(fd);
+    }
+    return w > 0 && h > 0 && w <= 256 && h <= 256 && st.st_size <= 256 * 1024;
+}
+/* 0.3.1, console folder icons (user): the Emulators category's console
+ * folders get an icon, first found of: your own
+ * ux0:data/psp2xmb/custom/console/<Console>.png, RetroArch's monochrome XMB
+ * icon (its 256 px PNG), else the folder icon. Made 64 px in the cache here
+ * (con_<n>.png); the rows load them only while Emulators is selected. */
+static const char *const k_ra_icon[ROM_CONSOLES] = {
+    "Nintendo - Nintendo Entertainment System", "Nintendo - Super Nintendo Entertainment System", "Nintendo - Game Boy",
+    "Nintendo - Game Boy Advance", "Sega - Mega Drive - Genesis", "Sony - PlayStation", "NEC - PC Engine - TurboGrafx 16",
+    "SNK - Neo Geo Pocket Color", "Bandai - WonderSwan Color", "Atari - 2600", "FBNeo - Arcade Games", "Nintendo - Nintendo 64",
+    "Sega - Dreamcast", "Nintendo - Nintendo DS", "Sega - Master System - Mark III", "Sega - Game Gear", "Sega - Mega-CD - Sega CD",
+    "Sega - 32X", "Atari - Lynx", "Atari - 7800", "Atari - 5200", "Microsoft - MSX", "Coleco - ColecoVision", "Commodore - 64",
+    "Commodore - Amiga", "Sinclair - ZX Spectrum", "DOS", "GCE - Vectrex", "SNK - Neo Geo", "Nintendo - Nintendo 3DS", "ScummVM",
+    "PICO-8", "RPG Maker", "Flash"};
+static void console_icons_pass(void) {
+    int own = 0, ra = 0, none = 0;
+    for (int c = 0; c < NCORES; c++) {
+        if (!s_rom_seen[c]) continue;
+        while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+        char p[128], name[16], cp[48];
+        SceIoStat st, cst;
+        sceClibSnprintf(name, sizeof name, "con_%d.png", c);
+        sceClibSnprintf(cp, sizeof cp, CACHE_DIR "%s", name);
+        sceClibSnprintf(p, sizeof p, CUSTOM_DIR "console/%s.png", k_cores[c].name);
+        int mine = sceIoGetstat(p, &st) >= 0;
+        if (!mine) {
+            sceClibSnprintf(p, sizeof p, "ux0:data/retroarch/assets/xmb/monochrome/png/%s.png", k_ra_icon[c]);
+            if (sceIoGetstat(p, &st) < 0) {
+                if (sceIoGetstat(cp, &cst) >= 0) sceIoRemove(cp); /* your PNG was removed: the folder icon again */
+                none++;
+                continue;
+            }
+        }
+        if (!png_small(p, st)) {
+            xs_log("console icons: %s over 256 x 256 or 256 KB, skipped", p);
+            continue;
+        }
+        if (sceIoGetstat(cp, &cst) >= 0 && dt_key(st.st_mtime) > dt_key(cst.st_mtime)) sceIoRemove(cp);
+        s_convert_round = 0;
+        if (convert_to_cache(p, name, 1)) s_con_ok[c] = 1, mine ? own++ : ra++;
+    }
+    if (own || ra) s_layout_gen++;
+    xs_log("console icons: %d own, %d from RetroArch's XMB set, %d with the folder icon", own, ra, none);
+}
+
 static void rom_icons_pass(void) {
     int found = 0, made = 0, big = 0;
     for (int i = 0; i < s_app_count; i++) {
@@ -7782,25 +7879,14 @@ static void rom_icons_pass(void) {
         SceIoStat st, cst;
         if (sceIoGetstat(p, &st) < 0) continue;
         found++;
-        uint8_t hd[24];
-        int w = 0, h = 0;
-        SceUID fd = sceIoOpen(p, SCE_O_RDONLY, 0);
-        if (fd >= 0) {
-            if (sceIoRead(fd, hd, 24) == 24) w = hd[18] << 8 | hd[19], h = hd[22] << 8 | hd[23];
-            sceIoClose(fd);
-        }
-        if (w <= 0 || h <= 0 || w > 256 || h > 256 || st.st_size > 256 * 1024) {
-            if (!big++) xs_log("rom icons: %s is %d x %d, %u KB: over 256 x 256 or 256 KB, skipped", p, w, h, (unsigned)(st.st_size >> 10));
+        if (!png_small(p, st)) {
+            if (!big++) xs_log("rom icons: %s over 256 x 256 or 256 KB, skipped", p);
             continue;
         }
         round_cache_name(i, name, sizeof name);
         char c[96];
         sceClibSnprintf(c, sizeof c, CACHE_DIR "%s", name);
-        if (sceIoGetstat(c, &cst) >= 0 && st.st_mtime.year * 10000000000ull + st.st_mtime.month * 100000000ull + st.st_mtime.day * 1000000ull +
-                                                     st.st_mtime.hour * 10000 + st.st_mtime.minute * 100 + st.st_mtime.second >
-                                                 cst.st_mtime.year * 10000000000ull + cst.st_mtime.month * 100000000ull + cst.st_mtime.day * 1000000ull +
-                                                     cst.st_mtime.hour * 10000 + cst.st_mtime.minute * 100 + cst.st_mtime.second)
-            sceIoRemove(c); /* the PNG changed since: made again */
+        if (sceIoGetstat(c, &cst) >= 0 && dt_key(st.st_mtime) > dt_key(cst.st_mtime)) sceIoRemove(c); /* the PNG changed since: made again */
         s_convert_round = 0;
         if (convert_to_cache(p, name, 1)) s_apps[i].icon_failed = 0, made++, s_cache_gen++;
         sceKernelDelayThread(2000);
@@ -7815,6 +7901,7 @@ static int cache_thread(SceSize, void *) {
     cache_wipe_if_old();
     int picked = s_ovr_app >= 0;
     ovr_apply();
+    console_icons_pass();
     rom_icons_pass(); /* every boot, before a skipped pass returns */
     if (!picked && cache_done_load()) {
         s_cache_skipped = 1;
