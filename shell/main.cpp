@@ -2809,8 +2809,13 @@ static void rom_folders(void) {
         if (s_apps[i].system == 3 && console_folder(s_folder_id[i]) &&
             sceClibStrncmp(s_folder_name[s_folder_id[i] - 1], k_cores[s_rom_core[s_rom_of[i]]].name, FOLDER_NAME))
             s_folder_id[i] = 0, refiled++;
+    int kept = 0;
     for (int i = 0; i < s_app_count; i++) {
         if (s_apps[i].system != 3 || s_folder_id[i]) continue;
+        if (s_apps[i].user_cat >= 0) { /* 0.3.1: you moved it (Move to / Remove from Folder): it stays */
+            kept++;
+            continue;
+        }
         const char *name = k_cores[s_rom_core[s_rom_of[i]]].name;
         int id = 0;
         for (int k = 0; k < MAX_FOLDERS && !id; k++)
@@ -2824,7 +2829,8 @@ static void rom_folders(void) {
         for (int i = 0; i < s_app_count && !n; i++) n = s_folder_id[i] == k;
         if (!n) s_folder_name[k - 1][0] = 0, dropped++;
     }
-    if (made || refiled || dropped) xs_log("roms: %d console folders made, %d ROMs re-filed, %d empty console folders removed", made, refiled, dropped);
+    if (made || refiled || dropped || kept)
+        xs_log("roms: %d console folders made, %d ROMs re-filed, %d empty console folders removed, %d moved by you kept out", made, refiled, dropped, kept);
     if (s_roms_on) return;
     /* ROMs off: their console folders go when empty */
     for (int k = 0; k < MAX_FOLDERS; k++) {
@@ -3387,7 +3393,8 @@ static int s_opt_folder; /* folder the panel is about (Triangle on a folder row)
 static int menu_actions(int *a) {
     int n = 0;
     if (s_opt_folder) a[n++] = A_OPEN, a[n++] = A_RENAME, a[n++] = A_NEW_FOLDER, a[n++] = A_DEL_FOLDER;
-    else if (s_open_folder) a[n++] = A_START, a[n++] = A_INFO, a[n++] = A_OUT_FOLDER, a[n++] = A_HIDE;
+    else if (s_open_folder) /* 0.3.1 (user): ROMs live in console folders, so Move to and Move to Folder there too */
+        a[n++] = A_START, a[n++] = A_INFO, a[n++] = A_MOVE, a[n++] = A_TO_FOLDER, a[n++] = A_OUT_FOLDER, a[n++] = A_HIDE;
     else a[n++] = A_START, a[n++] = A_INFO, a[n++] = A_MOVE, a[n++] = A_TO_FOLDER, a[n++] = A_HIDE;
     /* X skips the LiveArea (user): Triangle still opens it, games and apps only */
     if (s_la_skip && !s_opt_folder && s_opt_app >= 0 && s_apps[s_opt_app].system == 0) {
@@ -4885,6 +4892,8 @@ static void opt_apply(void) {
         case A_DEL_CAT: ucat_item_open(s_selected, 1); break;
         case A_OUT_FOLDER:
             folder_assign(app, 0);
+            if (s_apps[app].system == 3 && s_apps[app].user_cat < 0) /* a ROM: stays out (rom_folders files only unplaced ones) */
+                s_apps[app].user_cat = s_apps[app].cat, save_user_cats();
             lists_changed();
             xs_log("%s out of its folder", s_apps[app].id);
             opt_close();
@@ -4959,6 +4968,9 @@ static void opt_apply(void) {
     case OPT_MOVE:
         r = move_cat_at(r);
         if (app >= 0 && r >= 0 && r < NCAT && s_apps[app].cat != r) {
+            int was = s_folder_id[app];
+            if (was) folder_assign(app, 0); /* from inside a folder: out of it, into the category */
+            if (was) xs_log("move: %s out of folder %d first", s_apps[app].id, was);
             s_apps[app].cat = (char)r;
             s_apps[app].user_cat = (char)r;
             save_user_cats();
