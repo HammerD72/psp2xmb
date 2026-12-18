@@ -266,8 +266,22 @@ static const char *cat_name(int c) { return c >= 0 && c < NCAT_FIXED ? k_cat_nam
 #define CAT_ICON_PX 96.0f              /* our category plane; the selected one gets the 96 px PS3 icon (cat_hd_update) */
 #define CAT_SCALE_ACTIVE (96.0f / CAT_ICON_PX)   /* p31 user: 76 too small, "see less on the screen" */
 #define CAT_SCALE_INACTIVE (66.0f / CAT_ICON_PX) /* was 53 */
-#define CAT_ANIM_MS 250
-#define ITEM_ANIM_MS 200
+/* ---------- navigation timing: every constant in one place ----------
+ * Key repeat: PS3, measured by the user on RPCS3 (743 intervals): a step on
+ * the press, the next 18 frames (300 ms) later, then one per 3 frames (50 ms).
+ * Scroll animation: a critically damped spring that reaches 99% of a step in
+ * *_ANIM_MS. NOT measured on the PS3: tune these by feel. A new step retargets
+ * it (position and speed carry over), so it trails a held D-pad by about
+ * 2 x ANIM_MS / 6.5 (~60 ms at 200). XMB Settings > Scroll animation scales
+ * them: Normal x1, Quick x0.5, Instant (0 = jump). */
+#define NAV_DELAY_FRAMES 18
+#define NAV_REPEAT_FRAMES 3
+#define CAT_ANIM_MS 250  /* category bar, Left/Right */
+#define ITEM_ANIM_MS 200 /* item list, Up/Down and L/R +-5 */
+#define ARRANGE_ANIM_MS 150
+static const float k_anim_scale[3] = {1.0f, 0.5f, 0.0f};
+static int s_anim_opt; /* 0 Normal, 1 Quick, 2 Instant */
+#define NAV_MS(ms) ((int)((ms) * k_anim_scale[s_anim_opt]))
 
 /* ---------- SceShell widget search ---------- */
 
@@ -446,7 +460,7 @@ static void load_theme_icons(void);
 static void cat_hd_update(void);
 static void glow_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
-#define CFG_ROWS 27 /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
+#define CFG_ROWS 28 /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
 #define ROM_CONSOLES 30 /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
 #define EMU_LEN 24 /* "@mednafen_pce_fast" (Emu4Vita++ core) + NUL */
 /* with ROMs shown, one "<console> emulator" row per console follows */
@@ -1099,14 +1113,14 @@ static int cfg_reset_row(void) { return cfg_rows() - 1; }
 enum { G_THEME, G_CATS, G_DISPLAY, G_SOUND, G_ROMS, NGROUPS };
 static const wchar_t *const k_grp_name[NGROUPS] = {L"Theme", L"Categories", L"Display", L"Sound", L"ROMs & Emulators"};
 static int cfg_group_rows(int g, short *out) {
-    static const signed char rows[NGROUPS][8] = {
+    static const signed char rows[NGROUPS][10] = {
         {1, 20, -1},          /* Wave colour, Icons (Wave on/off removed: user, test10, it never worked) */
         {0, 14, 2, 16, -1},   /* Start in, Arrange, Show / Hide, Custom categories */
-        {10, 19, 12, 13, 23, 24, 22, 21}, /* Sort, Game info line, Battery, Idle dim, X button, Icon style, OLED care, Debug log */
+        {10, 27, 19, 12, 13, 23, 24, 22, 21, -1}, /* Sort, Scroll animation, Game info line, Battery, Idle dim, X button, Icon style, OLED care, Debug log */
         {9, 11, -1},          /* Sounds, Volume */
         {15, -1}};            /* ROMs, then one emulator row per console */
     int n = 0;
-    for (int i = 0; i < 8 && rows[g][i] >= 0; i++) out[n++] = (short)rows[g][i];
+    for (int i = 0; i < 10 && rows[g][i] >= 0; i++) out[n++] = (short)rows[g][i];
     if (g == G_ROMS && s_roms_on) {
         int any = 0;
         for (int c = 0; c < ROM_CONSOLES; c++) any |= s_rom_seen[c] > 0;
@@ -3311,6 +3325,7 @@ static void save_settings_now(void) {
     n += sceClibSnprintf(b + n, sizeof b - n, "sfx %d\n", s_sfx_on);
     n += sceClibSnprintf(b + n, sizeof b - n, "sort %d\nvolume %d\nbattery %d\nidle %d\n", s_sort, s_vol_level, s_bat_on, s_idle_opt);
     n += sceClibSnprintf(b + n, sizeof b - n, "roms %d\n", s_roms_on);
+    if (s_anim_opt) n += sceClibSnprintf(b + n, sizeof b - n, "anim %d\n", s_anim_opt);
     if (s_select_act) n += sceClibSnprintf(b + n, sizeof b - n, "select %s\n", s_select_act);
     for (int c = 0; c < ROM_CONSOLES; c++)
         if (s_emu[c][0]) n += sceClibSnprintf(b + n, sizeof b - n, "emu %d %s\n", c, s_emu[c]);
@@ -3338,6 +3353,7 @@ static void load_settings(void) {
     for (char *l = b; *l; l++) {
         if (sceClibStrncmp(l, "sort ", 5) == 0) s_sort = l[5] >= '0' && l[5] <= '2' ? l[5] - '0' : 0;
         if (sceClibStrncmp(l, "volume ", 7) == 0 && l[7] >= '0' && l[7] <= '2') s_vol_level = l[7] - '0';
+        if (sceClibStrncmp(l, "anim ", 5) == 0 && l[5] >= '0' && l[5] <= '2') s_anim_opt = l[5] - '0';
         if (sceClibStrncmp(l, "battery ", 8) == 0) s_bat_on = l[8] != '0';
         if (sceClibStrncmp(l, "idle ", 5) == 0 && l[5] >= '0' && l[5] <= '4') s_idle_opt = l[5] - '0';
         if (sceClibStrncmp(l, "roms ", 5) == 0) s_roms_on = l[5] == '1';
@@ -3595,6 +3611,10 @@ static void cfg_line(int r, wchar_t *line) {
     } else if (r == 10) {
         w_copy(line, 64, L"Sort:  ");
         w_cat_ascii(line, 64, s_sort == 2 ? "Manual" : s_sort ? "A-Z" : "Recently played");
+    } else if (r == 27) {
+        static const char *const v[3] = {"Normal", "Quick", "Instant"};
+        w_copy(line, 64, L"Scroll animation:  ");
+        w_cat_ascii(line, 64, v[s_anim_opt]);
     } else if (r == 11) {
         static const char *const v[3] = {"Low", "Medium", "High"};
         w_copy(line, 64, L"Sound volume:  ");
@@ -4190,7 +4210,7 @@ static void wave_preview(void) {
  * categories and the apps in them, folders, hidden apps (user content). */
 static void reset_all_settings(void) {
     int roms = s_roms_on;
-    s_start_cat = -1, s_sort = 0, s_vol_level = 2, s_bat_on = 1, s_idle_opt = 1, s_roms_on = 0, s_sfx_on = 1;
+    s_start_cat = -1, s_sort = 0, s_vol_level = 2, s_anim_opt = 0, s_bat_on = 1, s_idle_opt = 1, s_roms_on = 0, s_sfx_on = 1;
     s_sub_off = 0, s_wave_preset = 1, s_log_verbose = 0, s_oled = 0, s_la_skip = 0;
     if (!s_icon_card) s_icon_card = 1, icons_restyle();
     if (s_icon_set) s_icon_set = 0, s_icon_restart = 1;
@@ -4305,6 +4325,10 @@ static void cfg_activate(int r) {
         save_settings();
         build_lists(); /* not lists_changed: that would close the Settings list we're in */
         xs_log("settings: sort %s", s_sort == 2 ? "manual" : s_sort ? "a-z" : "recent");
+    } else if (r == 27) {
+        s_anim_opt = (s_anim_opt + 1) % 3;
+        save_settings();
+        xs_log("settings: scroll animation x%d%% (item %d ms, category %d ms)", (int)(k_anim_scale[s_anim_opt] * 100.0f), NAV_MS(ITEM_ANIM_MS), NAV_MS(CAT_ANIM_MS));
     } else if (r == 11) {
         s_vol_level = (s_vol_level + 1) % 3;
         sfx_volume(s_vol_level);
@@ -4945,7 +4969,7 @@ static int move_cat(int step) {
     s_selected = sel;
     s_item = s_item_cat[sel];
     anim_snap(&s_item_anim, (float)s_item);
-    anim_go(&s_cat_anim, (float)cat_vpos(sel), CAT_ANIM_MS);
+    anim_go(&s_cat_anim, (float)cat_vpos(sel), NAV_MS(CAT_ANIM_MS));
     s_state_dirty = 1; /* written by frame() once still (launch paths save at once) */
     if (s_arrange) set_label(); /* else layout_items names it as the new list comes in (#11) */
     return 1;
@@ -4958,7 +4982,7 @@ static int move_item(int it) {
     if (it < 0) it = 0;
     if (it == s_item) return 0;
     s_item = it;
-    anim_go(&s_item_anim, (float)it, ITEM_ANIM_MS);
+    anim_go(&s_item_anim, (float)it, NAV_MS(ITEM_ANIM_MS));
     return 1;
 }
 
@@ -5163,7 +5187,7 @@ static int rep_axis(Rep &st, int dir, uint64_t t, char axis) {
     if (dir != st.dir) st.dir = dir, st.t0 = t, st.last = 0, fire = 1;
     else {
         int f = (int)((t - st.t0) * 3 / 50000); /* frames since the press */
-        int k = f >= 18 ? (f - 18) / 3 + 1 : 0;
+        int k = f >= NAV_DELAY_FRAMES ? (f - NAV_DELAY_FRAMES) / NAV_REPEAT_FRAMES + 1 : 0;
         if (k > st.last) st.last = k, fire = 1;
     }
     if (fire) { /* TEMP (repeat timing check): every step's time */
@@ -5212,7 +5236,7 @@ static void arrange_input(unsigned pressed) {
             for (int i = 0; i < NCAT; i++) s_cat_slide[i] = 0.0f;
             s_cat_slide[n] = (float)step; /* drawn from where it was, sliding over */
             s_swap_t = now_us();
-            anim_go(&s_cat_anim, (float)cat_vpos(s_selected), 150);
+            anim_go(&s_cat_anim, (float)cat_vpos(s_selected), NAV_MS(ARRANGE_ANIM_MS));
             sfx_play(SFX_CURSOR);
         }
         set_label();
@@ -5486,7 +5510,7 @@ static void handle_input(void) {
         int it = s_item + ((pressed & SCE_CTRL_RTRIGGER) ? 5 : -5);
         if (it < 0) it = 0;
         if (it > n - 1) it = n > 0 ? n - 1 : 0;
-        if (it != s_item) s_item = it, s_rest_frames = 0, anim_go(&s_item_anim, (float)it, ITEM_ANIM_MS), sfx_play(SFX_CURSOR);
+        if (it != s_item) s_item = it, s_rest_frames = 0, anim_go(&s_item_anim, (float)it, NAV_MS(ITEM_ANIM_MS)), sfx_play(SFX_CURSOR);
         return;
     }
     unsigned dir = pad.buttons & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT | SCE_CTRL_UP | SCE_CTRL_DOWN);
