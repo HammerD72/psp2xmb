@@ -49,13 +49,10 @@ extern "C" void sfx_volume(int level) { /* 0 low, 1 mid, 2 high */
 
 extern "C" void sfx_play(int id) {
     if (id < 0 || id >= SFX_N) return;
-    if (id == SFX_CURSOR) { /* fast scrolling: one click per 35 ms at most, under the 50 ms
-                              * fastest key repeat, so every step clicks (60 ms dropped every other: uneven, user) */
-        static SceUInt64 last;
-        SceUInt64 t = sceKernelGetProcessTimeWide();
-        if (t - last < 35000) return;
-        last = t;
-    }
+    /* every cursor step clicks, as on the PS3 (user, measured): no throttle.
+     * Key repeat is at most one step per frame, and 2 voices mix */
+    static int said;
+    if (id == SFX_CURSOR && !said++) xs_log("sfx: cursor click on every step (no throttle)");
     id = alias(id);
     if (!s_on || s_sema < 0 || !s_snd[id].ok) return;
     s_req = id;
