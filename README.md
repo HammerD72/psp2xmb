@@ -15,8 +15,8 @@
 psp2xmb is a taiHEN plugin that turns the LiveArea home screen into a PS3-style XMB: categories across, your games and apps down, the wave rolling behind it all. It runs inside SceShell itself, so it's there every time you press PS, and Sony's system keeps running everything underneath: the quick menu, the app switcher, LiveAreas, notifications and every Sony app.
 
 <p align="center">
-  <img src="docs/screenshots/xmb_settings.png" width="49%" alt="psp2xmb: the Settings category with XMB Settings">
-  <img src="docs/screenshots/xmb_utilities.png" width="49%" alt="psp2xmb: the Utilities category">
+  <img src="docs/screenshots/xmb_game.png" width="49%" alt="psp2xmb: the Game category on the PS3 Black wave">
+  <img src="docs/screenshots/xmb_sunset.png" width="49%" alt="psp2xmb: the Game category on a custom orange wave">
 </p>
 
 > Tested on **PS Vita 2000 (Slim), firmware 3.65 with Enso**.
