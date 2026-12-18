@@ -42,6 +42,7 @@ psp2xmb is a taiHEN plugin that turns the LiveArea home screen into a full PS3-s
 - Optional: ROMs in `ux0:roms/<console>/` appear in the Emulators category.
 - They start straight into RetroArch with the right core.
 - You can choose an emulator per console.
+- Standalone emulators are offered when installed: DaedalusX64 (N64), Flycast (Dreamcast), DSVita (DS), Azahar (3DS), VitAdhoc (GB/GBA), ScummVM, FAKE-08 (PICO-8), EasyRPG (RPG Maker) and RuffleVita (Flash). ScummVM and RPG Maker games are folders inside their console folder.
 
 **Theme**
 - **Live wave colours**: presets plus a custom colour editor. They apply instantly, and nothing on flash is touched.
@@ -116,7 +117,16 @@ Put PNGs (up to 320 x 320, or as many pixels, e.g. 320 x 176) in `ux0:data/psp2x
 
 - A wide PNG (3:2 or wider, e.g. 320 x 176) fills the whole card in PS3 Style; a square one sits on the dark card.
 - Sony's apps keep their PS3 icons.
-- ROMs and the console folders under Emulators (SNES, GBA, ...) use the standard folder and console icons; they can't take your own icons yet.
+### ROMs
+
+Put a PNG with the same name next to the ROM: `ux0:roms/SNES/Chrono Trigger (USA).png` for `Chrono Trigger (USA).sfc`. For a ScummVM or RPG Maker game, name it after the game's folder.
+
+- At most **256 x 256** and **256 KB**. It's shrunk to a 64 px icon in the background, so it shows a few seconds after boot.
+- A changed PNG is picked up at the next boot.
+
+### Console folders under Emulators
+
+Put `ux0:data/psp2xmb/custom/console/<Console>.png`, named as the folder shows it (`SNES.png`, `Game Boy Advance.png`, `Mega Drive.png`...). Without one, RetroArch's own XMB icon is used when RetroArch's assets are installed, otherwise the folder icon. Same size limits as ROM icons.
 
 ## Controls
 
