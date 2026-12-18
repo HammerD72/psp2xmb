@@ -1,0 +1,28 @@
+name: kbdprobe
+
+# The keyboard probe alone: plain VitaSDK, no ScePaf toolchain (a fork has no
+# cached copy of it, and the probe doesn't use it).
+on:
+  push:
+    branches: [kbdprobe]
+    paths: [probe/kbd/**, .github/workflows/kbdprobe.yml]
+  workflow_dispatch:
+
+jobs:
+  kbdprobe:
+    runs-on: ubuntu-latest
+    container: vitasdk/vitasdk:2026.08
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends cmake make
+          cmake -S probe/kbd -B build/kbdprobe && cmake --build build/kbdprobe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kbdprobe
+          path: |
+            build/kbdprobe/kbdprobe.suprx
+            probe/kbd/README.md
