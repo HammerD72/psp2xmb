@@ -42,6 +42,7 @@ psp2xmb is a taiHEN plugin that turns the LiveArea home screen into a PS3-style 
 ### Navigation
 - **PS3 key repeat**: one step on the press, the next after 300 ms, then one every 50 ms. Reversing direction starts over. Same in the XMB, the Triangle menu and the keyboard.
 - **Scroll animation**: Normal, Quick (half the time) or Instant.
+- **Bluetooth keyboard**: pair it in Settings > Devices > Bluetooth Devices. Arrows move, Enter = X, Esc or Backspace = O, Tab = Triangle, Space = Square, Page Up / Page Down = L / R, F1 = Start, F2 = Select (Enter and Esc follow the X/O swap). Naming a folder or category, just type; Enter is Done, Esc cancels. Turning the keyboard off and on is fine.
 - **Soft bounce** at the end of a list: a small tap, not a spring.
 - **Start in**: the category the XMB opens on, or the last one you used.
 - **X button**: starts the game straight away (no LiveArea), or opens its LiveArea first. With X set to start, Triangle > **Open LiveArea** still gets you there.
