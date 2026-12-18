@@ -3193,6 +3193,15 @@ extern "C" int scePowerIsBatteryCharging(void);
 /* sfx.cpp: PS3 sounds, played by their own thread (never blocks a frame) */
 enum { SFX_CURSOR, SFX_DECIDE, SFX_CANCEL, SFX_OPTION, SFX_CATEGORY, SFX_OK, SFX_NG };
 extern "C" void sfx_play(int id);
+/* 0.3.1 (user): a confirmed change (delete, move, hide, folder, reset) plays
+ * the PS3's System OK; the panel's X skips its decide click then */
+static int s_sfx_ok;
+static void sfx_confirm(const char *what) {
+    s_sfx_ok = 1;
+    sfx_play(SFX_OK);
+    static int logged;
+    if (!logged++) xs_log("sfx: System OK on a confirmed %s", what);
+}
 extern "C" void sfx_start(void);
 extern "C" void sfx_enable(int on);
 extern "C" void sfx_volume(int level);
@@ -4914,6 +4923,7 @@ static void opt_apply(void) {
                 s_apps[app].user_cat = s_apps[app].cat, save_user_cats();
             lists_changed();
             xs_log("%s out of its folder", s_apps[app].id);
+            sfx_confirm("remove from folder");
             opt_close();
             break;
         case A_HIDE:
@@ -4921,6 +4931,7 @@ static void opt_apply(void) {
             save_user_cats();
             lists_changed();
             xs_log("hid %s", s_apps[app].id);
+            sfx_confirm("hide");
             opt_close();
             break;
         case A_OPEN:
@@ -4949,6 +4960,7 @@ static void opt_apply(void) {
                 break;
             }
             s_del_app = -1;
+            sfx_confirm("delete");
             opt_close();
             app_uninstall(app);
             break;
@@ -4961,6 +4973,7 @@ static void opt_apply(void) {
                 break;
             }
             s_del_armed = 0;
+            sfx_confirm("folder delete");
             folder_delete(f);
             xs_log("folder %d deleted", f);
             lists_changed();
@@ -4975,6 +4988,7 @@ static void opt_apply(void) {
             folder_assign(app, id);
             lists_changed();
             xs_log("%s into folder %d", s_apps[app].id, id);
+            sfx_confirm("move to folder");
         }
         opt_close();
         if (r == 0 && id) name_edit_begin(id);
@@ -4994,6 +5008,7 @@ static void opt_apply(void) {
             save_user_cats();
             lists_changed();
             xs_log("moved %s to %d", s_apps[app].id, r);
+            sfx_confirm("move to");
         } else {
             xs_log("move: nothing done (app %d, row %d)", app, r);
         }
@@ -5035,7 +5050,7 @@ static void opt_apply(void) {
         return;
     }
     case OPT_RESET:
-        if (r == 0) reset_all_settings();
+        if (r == 0) sfx_confirm("reset"), reset_all_settings();
         else xs_log("settings: reset cancelled");
         opt_close();
         return;
@@ -5081,6 +5096,7 @@ static void opt_apply(void) {
             s_ucat_del = 1;
             opt_draw();
         } else {
+            sfx_confirm("category delete");
             ucat_delete(c);
             if (s_ucat_from_xmb) s_ucat_from_xmb = 0, opt_close(); /* from the XMB: done */
             else ucat_panel_open(0);
@@ -5590,7 +5606,7 @@ static void carry_drop(const char *how) {
         save_user_cats();
         if (e >= MAX_APPS) folders_changed();
     }
-    sfx_play(SFX_DECIDE);
+    sfx_confirm("move (dropped)");
     xs_log("move: dropped (%s) in category %d (from %d)", how, s_selected, s_carry_cat);
 }
 static void carry_cat(int step) { /* Left/Right: the carried entry into the next category on the bar */
@@ -5716,7 +5732,12 @@ static void handle_input(void) {
         return;
     }
     if (s_opt_open) {
-        if (pressed & s_btn_ok) sfx_play(s_opt_mode == OPT_WAVE ? SFX_OK : SFX_DECIDE), opt_apply();
+        if (pressed & s_btn_ok) {
+            int m = s_opt_mode;
+            s_sfx_ok = 0;
+            opt_apply();
+            if (!s_sfx_ok) sfx_play(m == OPT_WAVE ? SFX_OK : SFX_DECIDE);
+        }
         else if (pressed & s_btn_back) sfx_play(SFX_CANCEL), opt_back();
         else if (pressed & SCE_CTRL_TRIANGLE) sfx_play(SFX_CANCEL), s_opt_mode == OPT_WAVE || s_opt_mode == OPT_WAVE_EDIT || s_opt_mode == OPT_WAVE_RGB ? opt_back() : opt_close();
         else if (wedit_val(s_opt_sel) && (pressed & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT | SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER))) {
@@ -5736,8 +5757,11 @@ static void handle_input(void) {
         arrange_input(pressed | panel_repeat(pad.buttons, pressed));
         return;
     }
-    if (s_carry >= 0) {
-        carry_input(pressed | stick_new);
+    if (s_carry >= 0) { /* 0.3.1 (user): a held direction repeats as the cursor does (now, +300 ms, every 50 ms), its click with it */
+        unsigned held = panel_repeat(pad.buttons | stick, pressed | stick_new);
+        static int logged;
+        if ((held & ~(pressed | stick_new)) && !logged++) xs_log("move: held direction repeats (PS3 key repeat)");
+        carry_input(pressed | stick_new | held);
         return;
     }
     if (pressed & SCE_CTRL_SQUARE) {
@@ -5778,9 +5802,16 @@ static void handle_input(void) {
         return;
     }
 
-    if (pressed & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER)) {
+    /* L / R: 5 rows a step; held, they repeat as the cursor does (0.3.1, user) */
+    static Rep rep_lr;
+    int lr = pad.buttons & SCE_CTRL_RTRIGGER ? 1 : pad.buttons & SCE_CTRL_LTRIGGER ? -1 : 0;
+    if (pressed & (SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER)) rep_lr.dir = 0;
+    if (lr) {
+        if (!rep_axis(rep_lr, lr, now_us(), 'T')) return;
+        static int logged;
+        if (rep_lr.last == 1 && !logged++) xs_log("L/R: held, 5 rows every 50 ms after 300 ms (PS3 key repeat)");
         int n = view_n();
-        int it = s_item + ((pressed & SCE_CTRL_RTRIGGER) ? 5 : -5);
+        int it = s_item + (lr > 0 ? 5 : -5);
         if (it < 0) it = 0;
         if (it > n - 1) it = n > 0 ? n - 1 : 0;
         if (it != s_item) s_item = it, s_rest_frames = 0, anim_go(&s_item_anim, (float)it, NAV_MS(ITEM_ANIM_MS)), sfx_play(SFX_CURSOR);
