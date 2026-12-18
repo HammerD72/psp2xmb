@@ -27,9 +27,17 @@ def lerp(a, b, t): return tuple(a[i] + (b[i] - a[i]) * t for i in range(4))
 def erf_cdf(x, sigma):  # how much of a blurred edge covers x
     return 0.5 * (1 + math.erf(x / (sigma * math.sqrt(2))))
 
+FEATHER = .44  # user (test 48): the lighter band by the line ended in a hard edge
+               # (the old 0..15% linear ramp then a kink at 57 px). Now one
+               # smoothstep from s0 to s2 over the first 55% (~210 px): no kink.
+               # user: "even fainter, more transparent": s0 .65 -> .40 alpha and
+               # dimmer, the slit .9 -> .5. Then (pre-0.4): feather 80% as wide
+               # (.55 -> .44), lighter still: s0 .40 -> .28, slit .35, shadow .35.
+
 def gradient(p):  # p: 0..1 across the panel
-    s0, s1, s2 = (20/255, 20/255, 25/255, .65), (5/255, 5/255, 8/255, .90), (0, 0, 0, .95)
-    g = lerp(s0, s1, p / .15) if p < .15 else lerp(s1, s2, (p - .15) / .85)
+    s0, s2 = (12/255, 12/255, 15/255, .28), (0, 0, 0, .95)
+    t = min(p / FEATHER, 1.0)
+    g = lerp(s0, s2, t * t * (3 - 2 * t))
     return (g[0] * 4, g[1] * 4, g[2] * 4, g[3])
 
 row = []
@@ -37,13 +45,13 @@ for x in range(W):
     if x < SHADOW:
         # outer shadow: the panel box moved 15 px left, blurred 25 px (sigma 12.5)
         d = x + 0.5 - (SHADOW - 15)
-        px = (0, 0, 0, .85 * erf_cdf(d, 12.5))
+        px = (0, 0, 0, .35 * erf_cdf(d, 12.5))  # user: fainter (was .85, then .5)
     else:
         p = (x - SHADOW + 0.5) / PANEL
         px = gradient(p)
         depth = x - SHADOW + 0.5  # inset: a 4 px offset edge blurred 10 px
         px = over((0, 0, 0, .6 * (1 - erf_cdf(depth - 4, 5))), px)
-        if x == SHADOW: px = (1, 1, 1, .9)  # the slit (tinted to the panel's brightest)
+        if x == SHADOW: px = (1, 1, 1, .35)  # the slit (tinted to the panel's brightest)
     row.append(bytes(int(round(c * 255)) for c in px))
 
 raw = b"".join(b"\0" + b"".join(row) for _ in range(H))

@@ -73,7 +73,7 @@ static volatile int s_log_len, s_log_lock, s_log_dropped;
 static int s_log_verbose;
 static int log_important(const char *l) {
     static const char *const k[] = {"fail", "error", "crash", "cannot", "missing", "not loaded", "disabled",
-                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:"};
+                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "storage:", "system info:"};
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
         if (sceClibStrstr(l, k[i])) return 1;
     return 0;
@@ -187,6 +187,7 @@ static char s_cat_hidden[NCAT];
 #define UCAT_NAME 21
 static char (*s_ucat_name)[UCAT_NAME];
 static uint8_t s_ucat_icon[UCATS] = {4, 4, 4, 4};
+#define UCAT_PNG NCAT_FIXED /* s_ucat_icon value: its own PNG (issue #18) */
 static int cat_exists(int c) {
     return c >= 0 && c < NCAT && (c < NCAT_FIXED || (s_ucat_name && s_ucat_name[c - NCAT_FIXED][0]));
 }
@@ -200,7 +201,7 @@ static int ucat_alloc(void) {
     return s_ucat_name != NULL;
 }
 static int s_start_cat = -1; /* XMB Settings "Start in": -1 the last used category, else that category */
-static int s_sort_az;      /* XMB Settings "Sort": 0 recently played first, 1 A-Z */
+static int s_sort;      /* XMB Settings "Sort": 0 recently played first, 1 A-Z, 2 Manual (Square = Move, order.txt) */
 static int s_vol_level = 2; /* XMB Settings "Sound volume": 0 low, 1 mid, 2 high */
 static int s_bat_on = 1;   /* XMB Settings "Battery %" next to the clock */
 static int s_clock_force;  /* redraw the clock line now */
@@ -265,8 +266,26 @@ static const char *cat_name(int c) { return c >= 0 && c < NCAT_FIXED ? k_cat_nam
 #define CAT_ICON_PX 96.0f              /* our category plane; the selected one gets the 96 px PS3 icon (cat_hd_update) */
 #define CAT_SCALE_ACTIVE (96.0f / CAT_ICON_PX)   /* p31 user: 76 too small, "see less on the screen" */
 #define CAT_SCALE_INACTIVE (66.0f / CAT_ICON_PX) /* was 53 */
-#define CAT_ANIM_MS 250
-#define ITEM_ANIM_MS 200
+/* ---------- navigation timing: every constant in one place ----------
+ * Key repeat: PS3, measured by the user on RPCS3 (743 intervals): a step on
+ * the press, the next 18 frames (300 ms) later, then one per 3 frames (50 ms).
+ * Scroll animation: a critically damped spring that reaches 99% of a step in
+ * *_ANIM_MS. NOT measured on the PS3: tune these by feel. A new step retargets
+ * it (position and speed carry over), so it trails a held D-pad by about
+ * 2 x ANIM_MS / 6.5 (~60 ms at 200). XMB Settings > Scroll animation scales
+ * them: Normal x1, Quick x0.5, Instant (0 = jump). */
+#define NAV_DELAY_FRAMES 18
+#define NAV_REPEAT_FRAMES 3
+#define CAT_ANIM_MS 250  /* category bar, Left/Right */
+#define ITEM_ANIM_MS 200 /* item list, Up/Down and L/R +-5 */
+#define ARRANGE_ANIM_MS 150
+/* at a list's end the list nudges past and springs back: this far, in rows
+ * (categories: in icon steps). User: "the slightest tap"; was 0.14 (~7 px on
+ * the items, 14 on the bar); 0.02 = ~1 px / 2 px. Tune by feel. */
+#define BOUNCE_KICK 0.02f
+static const float k_anim_scale[3] = {1.0f, 0.5f, 0.0f};
+static int s_anim_opt; /* 0 Normal, 1 Quick, 2 Instant */
+#define NAV_MS(ms) ((int)((ms) * k_anim_scale[s_anim_opt]))
 
 /* ---------- SceShell widget search ---------- */
 
@@ -376,7 +395,7 @@ static Anim s_fold_anim; /* 0 = category list, 1 = a folder open */
  * everything but the selected item, category and the panel itself */
 static float s_dim;
 static int s_opt_open; /* the Options / XMB Settings panel is up */
-#define DIM_FADE 0.65f /* unselected icons/text keep 35% of their alpha at full dim */
+#define DIM_FADE 0.30f /* unselected icons/text keep 70% of their alpha at full dim (user, PS3 shots: the XMB behind the Triangle menu barely darkens; was 35%) */
 
 /* ---------- Game: installed apps (ux0:app) ---------- */
 
@@ -394,6 +413,7 @@ struct App {
     char version[8];    /* APP_VER */
     int played;         /* order of last use (higher = more recent), 0 = never */
     int pdate;          /* day of last use, yyyymmdd (0 = unknown) */
+    int rank;           /* Sort: Manual position in its list (lower first), 0 = not placed */
     wchar_t title[64];
 };
 static App *s_apps;
@@ -415,6 +435,8 @@ static short *s_list[NCAT];    /* per category: app indices, sorted by title */
 static int s_list_n[NCAT];
 static int s_item_cat[NCAT];   /* remembered selection per category */
 static int s_lists_gen;        /* bumped whenever the lists are rebuilt */
+static int s_carry = -1;       /* Square = Move: entry being carried (app index or ENTRY_FOLDER), -1 none */
+static int s_carry_cat;        /* its category when picked up */
 /* ---------- custom folders ----------
  * Folder k (slot 0..15) has id k+1; id 0 = in no folder. Kept in state.txt
  * by title ID, so they survive reboots and reinstalls. 784 bytes resident.
@@ -442,7 +464,7 @@ static void load_theme_icons(void);
 static void cat_hd_update(void);
 static void glow_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
-#define CFG_ROWS 26 /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
+#define CFG_ROWS 28 /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
 #define ROM_CONSOLES 30 /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
 #define EMU_LEN 24 /* "@mednafen_pce_fast" (Emu4Vita++ core) + NUL */
 /* with ROMs shown, one "<console> emulator" row per console follows */
@@ -813,6 +835,39 @@ static void load_played(void) {
     }
 }
 
+/* Sort: Manual order, ux0:data/psp2xmb/order.txt: "<TITLEID> <rank>" per placed app.
+ * Read at boot only when Sort is Manual; kept in memory once read or seeded */
+#define ORDER_PATH "ux0:data/psp2xmb/order.txt"
+static int s_order_have, s_order_dirty;
+static int load_order(void) {
+    for (int i = 0; i < s_app_count; i++) s_apps[i].rank = 0;
+    Scratch s(32768);
+    if (!s.p || read_file(ORDER_PATH, s) <= 0) return 0;
+    int n = 0;
+    for (char *l = s.p; *l;) {
+        char *e = l;
+        while (*e && *e != '\n') e++;
+        if (e - l >= 11 && l[9] == ' ') {
+            int v = 0;
+            for (char *c = l + 10; c < e && *c >= '0' && *c <= '9'; c++) v = v * 10 + (*c - '0');
+            for (int i = 0; i < s_app_count && v; i++)
+                if (sceClibMemcmp(s_apps[i].id, l, 9) == 0) s_apps[i].rank = v, n++;
+        }
+        l = *e ? e + 1 : e;
+    }
+    s_order_have = 1;
+    xs_log("order: %d apps placed from %s", n, ORDER_PATH);
+    return n;
+}
+static void save_order(void) {
+    Scratch s(32768);
+    if (!s.p) return;
+    int on = 0;
+    for (int i = 0; i < s_app_count; i++)
+        if (s_apps[i].rank > 0 && on + 24 < s.n) on += sceClibSnprintf(s.p + on, s.n - on, "%s %d\n", s_apps[i].id, s_apps[i].rank);
+    write_file(ORDER_PATH, s.p, on);
+}
+
 static void save_played(void) {
     Scratch s(16384);
     if (!s.p) return;
@@ -825,13 +880,25 @@ static void save_played(void) {
 
 /* the suspended app, listed first in its category (-1: none) */
 static int s_running_app = -1;
+/* app deletion (app_uninstall): its state and title ID, here so a launch can refuse it */
+static volatile int s_uninst_state; /* 0 idle, 1 running, 2 finished (frame() rescans) */
+static char s_uninst_id[12];
+static int app_deleting(int app) {
+    return s_uninst_state && app >= 0 && app < s_app_count && sceClibMemcmp(s_apps[app].id, s_uninst_id, 9) == 0;
+}
 /* list order: most recently used first, then by title */
 static int app_before(int a, int b) {
     if ((s_apps[a].system == 2) != (s_apps[b].system == 2)) return s_apps[a].system == 2; /* XMB Settings on top */
     int ta = s_apps[a].system == 1 && wcontains(s_apps[a].title, "troph"), tb = s_apps[b].system == 1 && wcontains(s_apps[b].title, "troph");
     if (ta != tb) return ta; /* Trophy Collection always first, as on the PS3 */
+    if (s_sort == 2) { /* Manual: placed ones in their order, the rest after them by title */
+        int ra = s_apps[a].rank, rb = s_apps[b].rank;
+        if (!ra != !rb) return ra != 0;
+        if (ra != rb) return ra < rb;
+        return wless(s_apps[a].title, s_apps[b].title);
+    }
     if ((a == s_running_app) != (b == s_running_app)) return a == s_running_app;
-    if (!s_sort_az && s_apps[a].played != s_apps[b].played) return s_apps[a].played > s_apps[b].played;
+    if (!s_sort && s_apps[a].played != s_apps[b].played) return s_apps[a].played > s_apps[b].played;
     return wless(s_apps[a].title, s_apps[b].title);
 }
 
@@ -880,6 +947,16 @@ static void rebuild_flist(void) {
     }
 }
 
+/* folder slot a's name before slot b's, A-Z with case ignored */
+static int folder_name_before(int a, int b) {
+    for (int i = 0; i < FOLDER_NAME; i++) {
+        int x = (unsigned char)s_folder_name[a][i], y = (unsigned char)s_folder_name[b][i];
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y || !x) return x < y;
+    }
+    return 0;
+}
 static void build_lists(void) {
     static int lcap;
     for (int c = 0; c < NCAT && lcap != s_app_cap; c++)
@@ -909,8 +986,18 @@ static void build_lists(void) {
         for (int j = s_list_n[c] - 1; j >= 0; j--) s_list[c][j + nf] = s_list[c][j];
         int f = 0;
         for (int k = 0; k < MAX_FOLDERS; k++)
-            if (s_folder_name[k][0] && s_folder_cat[k] == c) s_list[c][f++] = (short)ENTRY_FOLDER(k + 1);
+            if (s_folder_name[k][0] && s_folder_cat[k] == c) {
+                int j = f++;
+                /* issue #19: Sort A-Z puts the folders A-Z too (case ignored); else creation order */
+                while (s_sort == 1 && j > 0 && folder_name_before(k, s_list[c][j - 1] - MAX_APPS - 1)) {
+                    s_list[c][j] = s_list[c][j - 1];
+                    j--;
+                }
+                s_list[c][j] = (short)ENTRY_FOLDER(k + 1);
+            }
         s_list_n[c] += nf;
+        static int az_logged;
+        if (s_sort == 1 && nf > 1 && !az_logged++) xs_log("folders: %d in category %d sorted A-Z", nf, c);
     }
     rebuild_flist();
     s_lists_gen++;
@@ -1027,17 +1114,124 @@ static int cfg_reset_row(void) { return cfg_rows() - 1; }
  * Reset straight on it. A group row is ENTRY_CFG(CFG_GROUP0 + g); inside a
  * group the rows are the same row ids as before. */
 #define CFG_GROUP0 100
-enum { G_THEME, G_CATS, G_DISPLAY, G_SOUND, G_ROMS, NGROUPS };
-static const wchar_t *const k_grp_name[NGROUPS] = {L"Theme", L"Categories", L"Display", L"Sound", L"ROMs & Emulators"};
+enum { G_THEME, G_CATS, G_DISPLAY, G_SOUND, G_ROMS, G_STORAGE, G_SYSINFO, NGROUPS };
+static const wchar_t *const k_grp_name[NGROUPS] = {L"Theme", L"Categories", L"Display", L"Sound", L"ROMs & Emulators",
+                                                   L"Storage", L"System Information"};
+/* Storage and System Information (user): read-only rows, as PS3 lists them,
+ * the value on the sub line under the selected row. Row ids INFO_DRV + d
+ * (one per drive that answers) and INFO_SYS + k. Drives are read once, when
+ * Storage opens (no I/O per step); the power values are syscalls, read when
+ * a row is drawn. ScePower and SceIofilemgr were linked already. */
+#define INFO_DRV 200
+#define INFO_SYS 220
+#define NDRV 6
+#define NSYS 4
+extern "C" int sceIoDevctl(const char *dev, unsigned int cmd, void *indata, int inlen, void *outdata, int outlen);
+extern "C" int scePowerGetBatteryLifePercent(void);
+extern "C" int scePowerIsBatteryCharging(void);
+extern "C" int scePowerGetBatteryLifeTime(void);
+extern "C" int scePowerGetBatteryTemp(void);
+extern "C" int scePowerGetBatterySOH(void);
+extern "C" int scePowerGetBatteryCycleCount(void);
+extern "C" int scePowerGetBatteryFullCapacity(void);
+extern "C" int scePowerGetArmClockFrequency(void);
+extern "C" int scePowerGetBusClockFrequency(void);
+extern "C" int scePowerGetGpuClockFrequency(void);
+static const char *const k_drv[NDRV][2] = {{"ux0:", "Main storage"}, {"imc0:", "Internal memory"}, {"uma0:", "Extra storage"},
+                                           {"ur0:", "System storage"}, {"xmc0:", "Memory card"}, {"grw0:", "Game card"}};
+static uint64_t s_drv_size[NDRV][2]; /* total, free; 0 total = not there (96 B) */
+static void storage_read(void) {
+    int shown = 0;
+    for (int d = 0; d < NDRV; d++) {
+        uint64_t info[4] = {0, 0, 0, 0}; /* SceIoDevInfo: max_size, free_size, cluster, unk */
+        int r = sceIoDevctl(k_drv[d][0], 0x3001, NULL, 0, info, sizeof info);
+        s_drv_size[d][0] = r >= 0 ? info[0] : 0;
+        s_drv_size[d][1] = r >= 0 ? info[1] : 0;
+        shown += s_drv_size[d][0] > 0;
+        xs_log("storage: %s %s, %u MB free of %u MB", k_drv[d][0], r >= 0 ? "ok" : "not there", (unsigned)(info[1] >> 20),
+               (unsigned)(info[0] >> 20));
+    }
+    xs_log("storage: %d drives listed, read once on open", shown);
+}
+static int size_txt(char *b, int n, uint64_t v) { /* 10.2 GB / 512 MB */
+    unsigned mb = (unsigned)(v >> 20);
+    if (mb < 1024) return sceClibSnprintf(b, n, "%u MB", mb);
+    unsigned t = (unsigned)((v * 10) >> 30);
+    return sceClibSnprintf(b, n, "%u.%u GB", t / 10, t % 10);
+}
+static void info_line(int r, wchar_t *line) {
+    char b[48];
+    b[0] = 0;
+    if (r < INFO_SYS) {
+        int d = r - INFO_DRV;
+        sceClibSnprintf(b, sizeof b, "%s  %s", k_drv[d][1], k_drv[d][0]);
+    } else switch (r - INFO_SYS) {
+    case 0: {
+        int p = scePowerGetBatteryLifePercent();
+        if (p >= 0) sceClibSnprintf(b, sizeof b, "Battery:  %d%%", p);
+        else sceClibSnprintf(b, sizeof b, "Battery:  -");
+        break;
+    }
+    case 1: {
+        int h = scePowerGetBatterySOH();
+        if (h >= 0) sceClibSnprintf(b, sizeof b, "Battery health:  %d%%", h);
+        else sceClibSnprintf(b, sizeof b, "Battery health:  -");
+        break;
+    }
+    case 2: {
+        int t = scePowerGetBatteryTemp();
+        if (t > 0 && t < 10000) sceClibSnprintf(b, sizeof b, "Battery temperature:  %d.%d C", t / 100, t % 100 / 10);
+        else sceClibSnprintf(b, sizeof b, "Battery temperature:  -");
+        break;
+    }
+    case 3: sceClibSnprintf(b, sizeof b, "CPU:  %d MHz", scePowerGetArmClockFrequency()); break;
+    }
+    int i = 0;
+    for (; b[i] && i < 47; i++) line[i] = (wchar_t)(unsigned char)b[i];
+    line[i] = 0;
+}
+static void info_sub(int r, char *b, int n) {
+    if (r < INFO_SYS) {
+        int d = r - INFO_DRV, k = size_txt(b, n, s_drv_size[d][1]);
+        k += sceClibSnprintf(b + k, n - k, " free of ");
+        size_txt(b + k, n - k, s_drv_size[d][0]);
+        return;
+    }
+    switch (r - INFO_SYS) {
+    case 0: {
+        int m = scePowerGetBatteryLifeTime();
+        if (scePowerIsBatteryCharging()) sceClibSnprintf(b, n, "Charging");
+        else if (m > 0) sceClibSnprintf(b, n, "About %d h %02d min left", m / 60, m % 60);
+        break;
+    }
+    case 1: {
+        int c = scePowerGetBatteryCycleCount(), f = scePowerGetBatteryFullCapacity();
+        if (c >= 0 && f > 0) sceClibSnprintf(b, n, "%d charge cycles, holds %d mAh", c, f);
+        else if (c >= 0) sceClibSnprintf(b, n, "%d charge cycles", c);
+        break;
+    }
+    case 3: sceClibSnprintf(b, n, "Bus %d MHz, GPU %d MHz", scePowerGetBusClockFrequency(), scePowerGetGpuClockFrequency()); break;
+    }
+}
 static int cfg_group_rows(int g, short *out) {
-    static const signed char rows[NGROUPS][8] = {
+    if (g == G_STORAGE || g == G_SYSINFO) {
+        int n = 0;
+        if (g == G_STORAGE)
+            for (int d = 0; d < NDRV; d++) {
+                if (s_drv_size[d][0]) out[n++] = (short)(INFO_DRV + d);
+            }
+        else
+            for (int k = 0; k < NSYS; k++) out[n++] = (short)(INFO_SYS + k);
+        return n;
+    }
+    static const signed char rows[NGROUPS - 2][10] = {
         {1, 20, -1},          /* Wave colour, Icons (Wave on/off removed: user, test10, it never worked) */
         {0, 14, 2, 16, -1},   /* Start in, Arrange, Show / Hide, Custom categories */
-        {10, 19, 12, 13, 23, 24, 22, 21}, /* Sort, Game info line, Battery, Idle dim, X button, Icon style, OLED care, Debug log */
+        {10, 27, 19, 12, 13, 23, 24, 22, 21, -1}, /* Sort, Scroll animation, Game info line, Battery, Idle dim, X button, Icon style, OLED care, Debug log */
         {9, 11, -1},          /* Sounds, Volume */
         {15, -1}};            /* ROMs, then one emulator row per console */
     int n = 0;
-    for (int i = 0; i < 8 && rows[g][i] >= 0; i++) out[n++] = (short)rows[g][i];
+    for (int i = 0; i < 10 && rows[g][i] >= 0; i++) out[n++] = (short)rows[g][i];
     if (g == G_ROMS && s_roms_on) {
         int any = 0;
         for (int c = 0; c < ROM_CONSOLES; c++) any |= s_rom_seen[c] > 0;
@@ -1049,7 +1243,8 @@ static int cfg_group_rows(int g, short *out) {
 static int cfg_top_rows(short *out) {
     static const short top[] = {CFG_GROUP0 + G_THEME, CFG_GROUP0 + G_CATS, CFG_GROUP0 + G_DISPLAY, CFG_GROUP0 + G_SOUND,
                                 17 /* Select button: a row, not a group (user) */, 8 /* Hidden apps */, CFG_GROUP0 + G_ROMS,
-                                25 /* Notifications & Downloads (user) */};
+                                25 /* Notifications & Downloads (user) */, CFG_GROUP0 + G_STORAGE, CFG_GROUP0 + G_SYSINFO,
+                                26 /* About psp2xmb (issue #20) */};
     int n = 0;
     for (unsigned i = 0; i < sizeof top / sizeof top[0]; i++) out[n++] = top[i];
     out[n++] = (short)cfg_reset_row();
@@ -1433,6 +1628,7 @@ static void scan_apps(void) {
     load_user_cats();
     load_names();
     load_played();
+    if (s_sort == 2) load_order();
     build_lists();
     icons_boot_check();
     for (int i = 0; i < s_app_count; i++)
@@ -1862,7 +2058,11 @@ static void icons_restyle(void) {
 static void sub_line(int e, wchar_t *w) {
     char b[48];
     b[0] = 0;
-    if (e >= ENTRY_CFG(0)) {
+    if (e == s_carry) {
+        sceClibSnprintf(b, sizeof b, "Moving: D-pad moves it, Square drops it");
+    } else if (e >= ENTRY_CFG(0)) {
+        if (e == ENTRY_CFG(26)) sceClibSnprintf(b, sizeof b, "github.com/originalflava/psp2xmb");
+        else if (e >= ENTRY_CFG(INFO_DRV)) info_sub(e - ENTRY_CFG(0), b, sizeof b);
     } else if (e >= MAX_APPS) {
         int id = e - MAX_APPS, n = 0;
         for (int i = 0; i < s_app_count; i++) n += s_folder_id[i] == id && !s_apps[i].hidden;
@@ -2258,8 +2458,10 @@ static void layout_items(void) {
              * nothing until the real icon is there, then it is there */
             ic->SetColor(1.0f, 1.0f, 1.0f, icon_ok[k] ? 0.92f * alpha * fi * fi * (3.0f - 2.0f * fi) : 0.0f); /* PS3: icons never fully solid */
         }
-        if (s_sub && pos == s_item && !s_sub_off) {
-            if (i != sub_entry || s_lists_gen != sub_gen) {
+        if (s_sub && pos == s_item && (!s_sub_off || s_carry >= 0 || i >= ENTRY_CFG(INFO_DRV))) { /* info rows: the value is the sub line */
+            static int sub_carry = -1;
+            if (i != sub_entry || s_lists_gen != sub_gen || s_carry != sub_carry) { /* the Move hint comes and goes */
+                sub_carry = s_carry;
                 wchar_t w[48];
                 sub_line(i, w);
                 s_sub->SetString(paf::wstring(w));
@@ -2357,6 +2559,10 @@ static int uri_encode(char *d, int n, const char *s) {
 }
 static void launch_app(int app, int direct) {
     if (app < 0) return;
+    if (app_deleting(app)) { /* user: X before the deleted app left the list opened "unavailable" */
+        xs_log("launch: %s is being deleted, not started", s_apps[app].id);
+        return;
+    }
     if (s_apps[app].system == 2) {
         cfg_inplace_open();
         return;
@@ -2505,6 +2711,7 @@ static void save_state(void) {
     for (int i = 0; i < s_app_count; i++)
         if (folder_exists(s_folder_id[i]) && n + 20 < s.n) n += sceClibSnprintf(s.p + n, s.n - n, "A %s %d\n", s_apps[i].id, s_folder_id[i]);
     write_file(STATE_PATH, s.p, n);
+    if (s_order_dirty) s_order_dirty = 0, save_order(); /* Sort: Manual, with the same debounce */
 }
 
 static int parse_int(const char **p) {
@@ -2770,7 +2977,10 @@ static void launch_selected(void) {
         return;
     }
     int app = cur_app(s_item);
-    if (app < 0) return;
+    if (app < 0 || app_deleting(app)) {
+        if (app >= 0) xs_log("launch: X on %s while it is being deleted: ignored", s_apps[app].id);
+        return;
+    }
     s_la_app = s_apps[app].system ? -1 : app; /* launch_app arms it for Sony's NPXS apps too */
     /* user: X on the suspended game resumes it at once. psgm:play on a
      * suspended title resumes it (launch_app: RetroArch "only resumes");
@@ -2893,7 +3103,9 @@ static void update_dim(void) {
     if (fabs_(target - s_dim) < 0.01f) s_dim = target;
     if (s_dim_plane && s_dim != drawn) {
         drawn = s_dim;
-        s_dim_plane->SetColor(0.0f, 0.0f, 0.0f, 0.45f * s_dim);
+        s_dim_plane->SetColor(0.0f, 0.0f, 0.0f, 0.12f * s_dim); /* was 45%: "too on the nose" (user) */
+        static int logged;
+        if (s_dim >= 1.0f && !logged++) xs_log("triangle menu: background dim 12%%, other items keep %d%% (PS3)", (int)((1.0f - DIM_FADE) * 100.0f + 0.5f));
     }
 }
 
@@ -2940,7 +3152,7 @@ static void clock_place(int minute_of_day) {
     /* bolt: 10 px wide, 4 px after the %'s ink (16 pt: digits 10.5 px each,
      * "%" 14.8 px of ink), raised 3 px to sit on the "%"'s middle */
     float tw = (float)s_bat_digits * 10.5f + 14.8f;
-    if (s_bat_bolt) s_bat_bolt->SetPos(944.0f - (float)BAT_ROOM + 6.0f + tw + 4.0f + 5.0f - 480.0f + dx, 272.0f - 52.0f + 3.0f + dy, 0.0f);
+    if (s_bat_bolt) s_bat_bolt->SetPos(944.0f - (float)BAT_ROOM + 6.0f + tw + 4.0f + 5.0f - 480.0f + dx, 272.0f - 52.0f + 2.0f + dy, 0.0f); /* user: 1 px lower than the +3 */
     if (s_clock_line) s_clock_line->SetPos(944.0f - 110.0f - 480.0f + dx, 272.0f - 66.0f + dy, 0.0f);
 }
 static void update_clock(void) {
@@ -3041,7 +3253,7 @@ static ui::Text *s_opt_title, *s_opt_rows[OPT_ROWS];
  * sits behind the selected one and breathes. opt_draw places it; the frame
  * only changes its alpha (opt_glow_pulse). */
 static ui::Widget *s_opt_glow;
-static float s_opt_glow_y = -1000.0f; /* < -999: hidden */
+static float s_opt_glow_y = -1000.0f, s_opt_glow_x; /* < -999: hidden; x without the slide */
 /* the selected row's glow takes the colourway's hue (white on PS3 Black),
  * set by opt_draw from the panel's tint */
 static float s_opt_tint[3] = {1.0f, 1.0f, 1.0f};
@@ -3056,6 +3268,32 @@ static void opt_glow_pulse(void) {
     s_opt_glow->SetColor(s_opt_tint[0], s_opt_tint[1], s_opt_tint[2], 0.08f + 0.10f * s); /* fainter (user): .08 .. .18 */
 }
 static int s_opt_sel, s_opt_app = -1; /* s_opt_open: declared with s_dim */
+/* B (user: PS3 is "smoother, slicker"): the panel slides in from the right
+ * and fades, 150 ms each way. The panel widgets have no common parent, so
+ * opt_anim sets each one's meta alpha and opt_draw adds s_opt_dx to every x.
+ * s_opt_place: only re-place the widgets (no strings, no visibility). */
+#define OPT_SLIDE 40.0f
+#define OPT_ANIM_S 0.15f
+static float s_opt_vis, s_opt_dx = OPT_SLIDE;
+static int s_opt_place;
+#define OPT_SHOWN (s_opt_open || s_opt_vis > 0.0f)
+/* F, PS3 proportions (user's 1080p shots, halved): the panel's line at
+ * x 660 (was 580), text 8 px right of it, rows 24 apart (PS3 40 at 1080p,
+ * scaled to our font 19) from the XMB's focus row down, the title up where
+ * the PS3's upper menu sits. Same 420x4 opt_panel.png, shifted 80 px right
+ * (its darkest 80 px leave the screen): no RCO change. */
+#define OPT_BG_X (480.0f - 210.0f + 80.0f)       /* panel centre: line at screen 660 */
+#define OPT_RX (668.0f + 170.0f - 480.0f)        /* 340-wide text box, left edge at screen 668 */
+#define OPT_TXT_CX ((668.0f + 960.0f) / 2.0f - 480.0f) /* the text area: screen 668..960 */
+#define OPT_TXT_W 292.0f
+#define OPT_PITCH 24.0f
+#define OPT_ROW_Y(k) (PS3_Y(550.0f) - (k) * OPT_PITCH) /* row 0: PS3 "Start" */
+#define OPT_TITLE_Y PS3_Y(310.0f)                /* PS3 "Sort By" */
+#define OPT_WAVE_INDENT 28.0f                     /* names right of the colour swatches */
+#define OPT_SWATCH_X (679.0f - 480.0f)
+/* the selected row's glow, stretched from the RCO's 360x44: OPT_GLOW_SY
+ * sets its height (user: 1.4 was "too feathered"; back to 0.6, ~26 px) */
+#define OPT_GLOW_SY 0.6f
 
 void w_copy(wchar_t *d, int n, const wchar_t *a) {
     int i = 0;
@@ -3201,8 +3439,9 @@ static void save_settings_now(void) {
     if (s_icon_set) n += sceClibSnprintf(b + n, sizeof b - n, "icons theme\n");
     if (s_log_verbose) n += sceClibSnprintf(b + n, sizeof b - n, "log debug\n");
     n += sceClibSnprintf(b + n, sizeof b - n, "sfx %d\n", s_sfx_on);
-    n += sceClibSnprintf(b + n, sizeof b - n, "sort %d\nvolume %d\nbattery %d\nidle %d\n", s_sort_az, s_vol_level, s_bat_on, s_idle_opt);
+    n += sceClibSnprintf(b + n, sizeof b - n, "sort %d\nvolume %d\nbattery %d\nidle %d\n", s_sort, s_vol_level, s_bat_on, s_idle_opt);
     n += sceClibSnprintf(b + n, sizeof b - n, "roms %d\n", s_roms_on);
+    if (s_anim_opt) n += sceClibSnprintf(b + n, sizeof b - n, "anim %d\n", s_anim_opt);
     if (s_select_act) n += sceClibSnprintf(b + n, sizeof b - n, "select %s\n", s_select_act);
     for (int c = 0; c < ROM_CONSOLES; c++)
         if (s_emu[c][0]) n += sceClibSnprintf(b + n, sizeof b - n, "emu %d %s\n", c, s_emu[c]);
@@ -3228,8 +3467,9 @@ static void load_settings(void) {
     for (char *l = b; *l; l++)
         if (sceClibStrncmp(l, "sfx ", 4) == 0) s_sfx_on = l[4] != '0';
     for (char *l = b; *l; l++) {
-        if (sceClibStrncmp(l, "sort ", 5) == 0) s_sort_az = l[5] == '1';
+        if (sceClibStrncmp(l, "sort ", 5) == 0) s_sort = l[5] >= '0' && l[5] <= '2' ? l[5] - '0' : 0;
         if (sceClibStrncmp(l, "volume ", 7) == 0 && l[7] >= '0' && l[7] <= '2') s_vol_level = l[7] - '0';
+        if (sceClibStrncmp(l, "anim ", 5) == 0 && l[5] >= '0' && l[5] <= '2') s_anim_opt = l[5] - '0';
         if (sceClibStrncmp(l, "battery ", 8) == 0) s_bat_on = l[8] != '0';
         if (sceClibStrncmp(l, "idle ", 5) == 0 && l[5] >= '0' && l[5] <= '4') s_idle_opt = l[5] - '0';
         if (sceClibStrncmp(l, "roms ", 5) == 0) s_roms_on = l[5] == '1';
@@ -3286,7 +3526,7 @@ static void load_settings(void) {
         }
         if (sceClibStrncmp(l, "ucat ", 5) == 0 && l[6] == ' ' && l[8] == ' ') {
             int c = l[5] - '0', ic = l[7] - '0';
-            if (c >= NCAT_FIXED && c < NCAT && ic >= 0 && ic < NCAT_FIXED && ucat_alloc()) {
+            if (c >= NCAT_FIXED && c < NCAT && ic >= 0 && ic <= UCAT_PNG && ucat_alloc()) {
                 int k = 0;
                 for (const char *q = l + 9; q[k] && q[k] != 10 && q[k] != 13 && k < UCAT_NAME - 1; k++) s_ucat_name[c - NCAT_FIXED][k] = q[k];
                 s_ucat_name[c - NCAT_FIXED][k] = 0;
@@ -3298,7 +3538,7 @@ static void load_settings(void) {
     sfx_volume(s_vol_level);
     int nu = 0;
     for (int c = NCAT_FIXED; c < NCAT; c++) nu += cat_exists(c);
-    xs_log("settings: sort %s, volume %d, battery %d, %d custom categories", s_sort_az ? "a-z" : "recent", s_vol_level, s_bat_on, nu);
+    xs_log("settings: sort %s, volume %d, battery %d, %d custom categories", s_sort == 2 ? "manual" : s_sort ? "a-z" : "recent", s_vol_level, s_bat_on, nu);
     for (char *l = b; *l; l++)
         if (sceClibStrncmp(l, "wave ", 5) == 0)
             for (int i = 0; i < wave_preset_count(); i++) {
@@ -3362,7 +3602,7 @@ static int opt_count(void) {
     case OPT_MOVE: return move_count();
     case OPT_UCAT: return ucat_count() + (ucat_count() < UCATS);
     case OPT_UCAT_ITEM: return 4;
-    case OPT_UCAT_ICON: return NCAT_FIXED;
+    case OPT_UCAT_ICON: return NCAT_FIXED + 1; /* + Custom PNG (issue #18) */
     case OPT_UCAT_APPS: return ucat_app_count();
     case OPT_SELECT: return s_sel_opts ? s_sel_n + 2 : 0;
     case OPT_RESET: return 2;
@@ -3445,6 +3685,10 @@ static void update_running_app(void) {
 
 static void cfg_line(int r, wchar_t *line) {
     line[0] = 0;
+    if (r >= INFO_DRV) {
+        info_line(r, line);
+        return;
+    }
     if (r >= CFG_GROUP0) {
         w_copy(line, 64, k_grp_name[(r - CFG_GROUP0) % NGROUPS]);
         return;
@@ -3459,6 +3703,11 @@ static void cfg_line(int r, wchar_t *line) {
     }
     if (r == 25) {
         w_copy(line, 64, L"Notifications & Downloads");
+        return;
+    }
+    if (r == 26) { /* issue #20: the installed version at a glance */
+        w_copy(line, 64, L"About psp2xmb:  ");
+        w_cat_ascii(line, 64, PSP2XMB_VERSION);
         return;
     }
     if (r >= CFG_ROWS) {
@@ -3481,7 +3730,11 @@ static void cfg_line(int r, wchar_t *line) {
         w_cat_ascii(line, 64, s_sfx_on ? "On" : "Off");
     } else if (r == 10) {
         w_copy(line, 64, L"Sort:  ");
-        w_cat_ascii(line, 64, s_sort_az ? "A-Z" : "Recently played");
+        w_cat_ascii(line, 64, s_sort == 2 ? "Manual" : s_sort ? "A-Z" : "Recently played");
+    } else if (r == 27) {
+        static const char *const v[3] = {"Normal", "Quick", "Instant"};
+        w_copy(line, 64, L"Scroll animation:  ");
+        w_cat_ascii(line, 64, v[s_anim_opt]);
     } else if (r == 11) {
         static const char *const v[3] = {"Low", "Medium", "High"};
         w_copy(line, 64, L"Sound volume:  ");
@@ -3541,9 +3794,7 @@ static int s_del_armed, s_del_row; /* folder waiting for its second Delete press
 static int s_del_app = -1;         /* app waiting for its second Delete press */
 /* app deletion: Sony's promoter (as VitaShell / the LiveArea delete), on its
  * own thread; frame() rescans when it is done */
-static volatile int s_uninst_state; /* 0 idle, 1 running, 2 finished */
 static volatile int s_uninst_res;
-static char s_uninst_id[12];
 static int uninst_thread(SceSize, void *) {
     /* each step logged: p177 got 0x80103A07 twice without knowing from which */
     int r = sceSysmoduleLoadModuleInternal(SCE_SYSMODULE_INTERNAL_PROMOTER_UTIL);
@@ -3598,7 +3849,7 @@ static void opt_line(int r, wchar_t *line) {
         if (r < n && acts[r] == A_DEL_FOLDER && s_del_armed == s_opt_folder && s_del_row == r && s_opt_sel == r)
             w_copy(line, 64, L"Delete Folder: press again");
         if (r < n && acts[r] == A_DELETE && s_del_app == s_opt_app && s_del_row == r && s_opt_sel == r)
-            w_copy(line, 64, L"Delete app and its data? Press again");
+            w_copy(line, 64, L"Again to delete app + data");
         break;
     }
     case OPT_FOLDER:
@@ -3654,12 +3905,16 @@ static void opt_line(int r, wchar_t *line) {
     case OPT_UCAT_ITEM:
         w_copy(line, 64, L"");
         if (r == 0) w_cat_ascii(line, 64, "Rename");
-        if (r == 1) w_cat_ascii(line, 64, "Icon:  "), w_cat_ascii(line, 64, s_ucat_cur >= NCAT_FIXED ? cat_name(s_ucat_icon[s_ucat_cur - NCAT_FIXED]) : "");
+        if (r == 1) w_cat_ascii(line, 64, "Icon:  "), w_cat_ascii(line, 64, s_ucat_cur < NCAT_FIXED ? "" : s_ucat_icon[s_ucat_cur - NCAT_FIXED] == UCAT_PNG ? "Custom PNG" : cat_name(s_ucat_icon[s_ucat_cur - NCAT_FIXED]));
         if (r == 2) w_cat_ascii(line, 64, "Add / remove apps");
-        if (r == 3) w_cat_ascii(line, 64, s_ucat_del && s_opt_sel == 3 ? "Delete: press again (apps go back)" : "Delete");
+        if (r == 3) w_cat_ascii(line, 64, s_ucat_del && s_opt_sel == 3 ? "Press again: apps go back" : "Delete");
         break;
-    case OPT_UCAT_ICON: /* the built-in categories whose icon it can borrow */
-        w_copy(line, 64, L""), w_cat_ascii(line, 64, cat_name(r));
+    case OPT_UCAT_ICON: /* the built-in categories whose icon it can borrow, then its own PNG */
+        if (r == UCAT_PNG) {
+            char b[48];
+            sceClibSnprintf(b, sizeof b, "Own PNG (category%d.png)", s_ucat_cur - NCAT_FIXED + 1);
+            w_copy(line, 64, L""), w_cat_ascii(line, 64, b);
+        } else w_copy(line, 64, L""), w_cat_ascii(line, 64, cat_name(r));
         break;
     case OPT_UCAT_APPS: { /* every app; the ones in this category say so */
         int i = ucat_app_at(r);
@@ -3672,7 +3927,7 @@ static void opt_line(int r, wchar_t *line) {
     case OPT_WAVE: w_copy(line, 64, L""), w_cat_ascii(line, 64, wave_preset_name(r)); break;
     case OPT_APP_ICON:
         if (r == 0) w_copy(line, 64, L"Default icon");
-        else if (!s_icon_opt_n) w_copy(line, 64, L"No PNGs in ux0:data/psp2xmb/custom");
+        else if (!s_icon_opt_n) w_copy(line, 64, L"No PNGs in custom folder");
         else if (s_icon_opts && r - 1 < s_icon_opt_n) w_copy(line, 64, L""), w_cat_ascii(line, 64, s_icon_opts[r - 1]);
         break;
     case OPT_EMU: {
@@ -3711,10 +3966,42 @@ static void opt_line(int r, wchar_t *line) {
 
 #define OPT_VISIBLE OPT_ROWS
 static void swatch_draw(void);
+/* the ticker (user): a panel line longer than its box scrolls across (paf's
+ * own auto scroll, as Sony's lists). Information: every long line; other
+ * lists: the selected one. The text's width settles a frame or more after
+ * SetString, so tick_poll checks again for a few frames after each draw.
+ * s_tick: rows scrolling now. */
+static unsigned s_tick;
+static int s_tick_poll, s_tick_n, s_tick_sel = -1;
+static float s_tick_bw;
+static void tick_row(ui::Text *t, int k, int want, float bw) {
+    int on = 0;
+    if (want) {
+        math::v2 b;
+        on = t->GetBounds(b) >= 0 && b.extract_x() >= bw - 0.5f; /* at least the box: cut there */
+        static int logged;
+        if (logged < 6) logged++, xs_log("triangle menu: ticker row %d, text %d px in a %d px box: %s", k, (int)b.extract_x(), (int)bw, on ? "scrolls" : "fits");
+    }
+    if (on && !(s_tick >> k & 1)) {
+        int e = t->StartAutoScroll(ui::Text::SCROLL_TYPE_HORIZONTAL);
+        static int logged;
+        if (logged < 3) logged++, xs_log("triangle menu: ticker started on row %d: 0x%08X", k, e);
+        s_tick |= 1u << k;
+    } else if (!on && (s_tick >> k & 1)) {
+        t->StopAutoScroll();
+        s_tick &= ~(1u << k);
+    }
+}
+static void tick_poll(void) {
+    if (s_tick_poll <= 0 || !s_opt_open) return;
+    s_tick_poll--;
+    for (int k = 0; k < s_tick_n && k < OPT_ROWS; k++)
+        if (s_opt_rows[k]) tick_row(s_opt_rows[k], k, s_opt_mode == OPT_INFO || k == s_tick_sel, s_tick_bw);
+}
 static void opt_draw(void) {
-    float a = s_opt_open ? 1.0f : 0.0f;
+    float a = OPT_SHOWN ? 1.0f : 0.0f;
     if (s_opt_bg) {
-        s_opt_bg->SetPos(480.0f - 210.0f, 0.0f, 0.0f); /* 420 wide: right edge on the screen's */
+        s_opt_bg->SetPos(OPT_BG_X + s_opt_dx, 0.0f, 0.0f); /* 420 wide: its right 80 px past the screen's edge (F) */
         /* the texture carries the panel's alpha; RGB x4, tinted to the colorway
          * (the one being previewed while the Colour panel is open) */
         int wp = s_opt_mode == OPT_WAVE ? s_opt_sel : s_wave_preset;
@@ -3723,19 +4010,20 @@ static void opt_draw(void) {
             wave_preset_rgb(wp, c); /* the sky's horizon colour */
             for (int i = 0; i < 3; i++) c[i] = c[i] * 0.9f;
         }
-        s_opt_bg->SetColor(c[0], c[1], c[2], a);
+        if (!s_opt_place) s_opt_bg->SetColor(c[0], c[1], c[2], a);
         /* the selection glow: the colourway's hue, kept light (grey -> white) */
         float m = c[0] > c[1] ? c[0] : c[1];
         m = m > c[2] ? m : c[2];
         for (int i = 0; i < 3; i++) s_opt_tint[i] = m > 0.0f ? 0.55f + 0.45f * c[i] / m : 1.0f;
     }
-    if (s_opt_title) {
+    if (s_opt_title && s_opt_place) s_opt_title->SetPos(OPT_RX + 340.0f * 0.15f / 2.0f + s_opt_dx, OPT_TITLE_Y, 0.0f);
+    else if (s_opt_title) {
         static const wchar_t *const titles[7] = {L"Options", L"Information", L"Move to", L"XMB Settings", L"Hidden apps", L"Move to Folder", L"Colour"};
         /* scaled 1.15 about its centre (340 wide): moved right by the growth so
          * its left edge lines up with the rows' */
-        s_opt_title->SetPos(480.0f - 190.0f + 340.0f * 0.15f / 2.0f, 200.0f, 0.0f);
+        s_opt_title->SetPos(OPT_RX + 340.0f * 0.15f / 2.0f + s_opt_dx, OPT_TITLE_Y, 0.0f);
         static int title_logged;
-        if (!title_logged++) xs_log("options panel: title aligned with the rows (+%d px)", (int)(340.0f * 0.15f / 2.0f + 0.5f));
+        if (!title_logged++) xs_log("triangle menu: PS3 layout, line at x 660, text at 668, rows %d px apart from y %d, row text 17 px (rco xmb_style_opt, was 19)", (int)OPT_PITCH, (int)(272.0f - OPT_ROW_Y(0)));
         s_opt_title->SetColor(1.0f, 1.0f, 1.0f, a); /* header: pure white, a little larger */
         s_opt_title->SetScale(1.15f, 1.15f, 1.0f);
         if (s_opt_mode == OPT_NAME) {
@@ -3780,11 +4068,18 @@ static void opt_draw(void) {
     int shown = s_opt_mode == OPT_WAVE ? 8 : OPT_VISIBLE; /* Colour: one row per swatch plane */
     if (s_opt_sel < s_opt_top) s_opt_top = s_opt_sel;
     if (s_opt_sel >= s_opt_top + shown) s_opt_top = s_opt_sel - shown + 1;
+    if (!s_opt_place) s_tick_sel = -1;
     for (int k = 0; k < OPT_ROWS; k++) {
         ui::Text *t = s_opt_rows[k];
         if (!t) continue;
         int r = s_opt_top + k;
-        if (!s_opt_open || r >= n || k >= shown) {
+        float rx = OPT_RX + (s_opt_mode == OPT_WAVE || s_opt_mode == OPT_WAVE_EDIT ? OPT_WAVE_INDENT : 0.0f) + s_opt_dx, ry = OPT_ROW_Y(k);
+        if (s_opt_place) { /* sliding: strings and colours stay as they are */
+            t->SetPos(rx + (OPT_TXT_W - (rx - OPT_RX - s_opt_dx) - 340.0f) * 0.5f, ry, 0.0f);
+            continue;
+        }
+        if (!OPT_SHOWN || r >= n || k >= shown) {
+            tick_row(t, k, 0, 0.0f); /* hidden: stops */
             t->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
             continue;
         }
@@ -3793,23 +4088,41 @@ static void opt_draw(void) {
         if (s_opt_mode == OPT_HIDDEN && n == 0) w_copy(line, 64, L"(none)");
         t->SetString(paf::wstring(line));
         int sel = s_opt_mode != OPT_INFO && r == s_opt_sel;
-        float rx = 480.0f - 190.0f + (s_opt_mode == OPT_WAVE || s_opt_mode == OPT_WAVE_EDIT ? 44.0f : 0.0f), ry = 140.0f - k * 40.0f;
+        /* ticker (user): the box is the panel's text area, so a longer line is
+         * cut at its edge and the selected one scrolls across (paf's own auto
+         * scroll, as Sony's lists); placed by its left edge */
+        float ind = rx - OPT_RX - s_opt_dx, bw = OPT_TXT_W - ind;
+        t->SetSize(bw, 44.0f, 0.0f);
+        rx += (bw - 340.0f) * 0.5f;
+        if (s_tick >> k & 1) t->StopAutoScroll(), s_tick &= ~(1u << k); /* the new string starts at its beginning */
+        s_tick_bw = bw;
+        if (sel) s_tick_sel = k;
         t->SetPos(rx, ry, 0.0f); /* fixed X: no shift on focus */
         t->SetColor(1.0f, 1.0f, 1.0f, s_opt_mode == OPT_INFO ? (r == 0 ? 1.0f : 0.8f) : sel ? 1.0f : TXT_SECONDARY);
-        if (sel) glow_y = ry, glow_x = rx;
+        if (sel) glow_y = ry, glow_x = OPT_TXT_CX + s_opt_dx;
     }
     /* dividers: a line under the title, hairlines between the rows shown (not
      * in the Colour / wave editor panels: swatches and sliders there) */
     int divs = s_opt_mode != OPT_WAVE && s_opt_mode != OPT_WAVE_EDIT && s_opt_mode != OPT_WAVE_RGB;
     int rows_shown = n - s_opt_top < shown ? n - s_opt_top : shown;
+    if (!s_opt_place) s_tick_n = rows_shown, s_tick_poll = 8; /* tick_poll: the next 8 frames */
     for (int k = 0; k < OPT_DIVS; k++) {
         if (!s_opt_div[k]) continue;
-        float da = !s_opt_open ? 0.0f : k == 0 ? 0.30f : divs && k < rows_shown ? 0.08f : 0.0f;
-        s_opt_div[k]->SetPos(480.0f - 190.0f, k == 0 ? 170.0f : 140.0f - (k - 1) * 40.0f - 20.0f, 0.0f);
+        s_opt_div[k]->SetPos(OPT_TXT_CX + s_opt_dx, k == 0 ? OPT_TITLE_Y - 18.0f : OPT_ROW_Y(k - 1) - OPT_PITCH * 0.5f, 0.0f);
+        if (s_opt_place) continue;
+        s_opt_div[k]->SetScale(OPT_TXT_W / 330.0f, 1.0f, 1.0f); /* 330 wide in the RCO */
+        float da = !OPT_SHOWN ? 0.0f : k == 0 ? 0.30f : divs && k < rows_shown ? 0.08f : 0.0f;
         s_opt_div[k]->SetColor(1.0f, 1.0f, 1.0f, da);
     }
-    s_opt_glow_y = s_opt_open ? glow_y : -1000.0f;
+    if (s_opt_place) { /* the glow rides along */
+        if (s_opt_glow && s_opt_glow_y > -999.0f) s_opt_glow->SetPos(s_opt_glow_x + s_opt_dx, s_opt_glow_y, 0.0f);
+        swatch_draw();
+        return;
+    }
+    s_opt_glow_y = OPT_SHOWN ? glow_y : -1000.0f;
+    s_opt_glow_x = glow_x - s_opt_dx;
     if (s_opt_glow) {
+        s_opt_glow->SetScale(OPT_TXT_W / 360.0f, OPT_GLOW_SY, 1.0f); /* 360x44 in the RCO: the text area wide, softly feathered */
         if (s_opt_glow_y > -999.0f) s_opt_glow->SetPos(glow_x, glow_y, 0.0f);
         else s_opt_glow->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
     }
@@ -3820,8 +4133,8 @@ static void opt_draw(void) {
 static ui::Widget *s_swatch[8], *s_swatch_sel;
 /* Custom wave editor: PS3 slider bars, one per slider row on screen */
 #define SLIDERS 10 /* every row on screen can be one */
-#define SL_L (480.0f - 180.0f) /* track's left end, 140 wide, right of the names */
-#define SL_W 140.0f
+#define SL_L (840.0f - 480.0f + s_opt_dx) /* track's left end (screen 840), right of the names (+ the slide) */
+#define SL_W 110.0f /* F: was 140 (the RCO's track width; scaled) */
 static ui::Widget *s_sl_track[SLIDERS], *s_sl_fill[SLIDERS], *s_sl_knob[SLIDERS];
 static uint8_t *wedit_val(int r) { /* the value a row edits, or NULL (a colour row) */
     if (!s_wavec || s_wedit < 0) return NULL;
@@ -3835,18 +4148,19 @@ static uint8_t *wedit_val(int r) { /* the value a row edits, or NULL (a colour r
 }
 static void slider_draw(void) {
     int used = 0;
-    for (int k = 0; k < OPT_ROWS && used < SLIDERS && s_opt_open; k++) {
+    for (int k = 0; k < OPT_ROWS && used < SLIDERS && OPT_SHOWN; k++) {
         int r = s_opt_top + k;
         uint8_t *v = r < opt_count() ? wedit_val(r) : NULL;
         if (!v || !s_sl_track[used] || !s_sl_fill[used] || !s_sl_knob[used]) continue;
-        float f = *v / 255.0f, y = 140.0f - k * 40.0f, a = r == s_opt_sel ? 1.0f : 0.6f;
+        float f = *v / 255.0f, y = OPT_ROW_Y(k), a = r == s_opt_sel ? 1.0f : 0.6f;
         float c[3] = {1.0f, 1.0f, 1.0f};
         int ch = s_opt_mode == OPT_WAVE_RGB ? r : s_opt_mode == OPT_WAVE_EDIT && r < 9 ? r % 3 : -1;
         if (ch >= 0) /* the channel's own colour, softened */
             for (int i = 0; i < 3; i++) c[i] = i == ch ? 1.0f : 0.35f;
+        s_sl_track[used]->SetScale(SL_W / 140.0f, 1.0f, 1.0f);
         s_sl_track[used]->SetPos(SL_L + SL_W * 0.5f, y, 0.0f);
         s_sl_track[used]->SetColor(1.0f, 1.0f, 1.0f, 0.22f * a);
-        s_sl_fill[used]->SetScale(f > 0.004f ? f : 0.004f, 1.0f, 1.0f);
+        s_sl_fill[used]->SetScale((f > 0.004f ? f : 0.004f) * SL_W / 140.0f, 1.0f, 1.0f);
         s_sl_fill[used]->SetPos(SL_L + SL_W * f * 0.5f, y, 0.0f);
         s_sl_fill[used]->SetColor(c[0], c[1], c[2], 0.9f * a);
         s_sl_knob[used]->SetPos(SL_L + SL_W * f, y, 0.0f);
@@ -3861,7 +4175,7 @@ static void slider_draw(void) {
 }
 static void swatch_draw(void) {
     slider_draw();
-    if (s_opt_open && s_opt_mode == OPT_WAVE_EDIT && s_wavec && s_wedit >= 0) { /* Sky, Horizon, Ribbon: their colours */
+    if (OPT_SHOWN && s_opt_mode == OPT_WAVE_EDIT && s_wavec && s_wedit >= 0) { /* Sky, Horizon, Ribbon: their colours */
         for (int k = 0; k < 8; k++) {
             if (!s_swatch[k]) continue;
             int r = s_opt_top + k;
@@ -3871,16 +4185,17 @@ static void swatch_draw(void) {
             }
             float v[3]; /* as the wave shows it: Saturation applied (user) */
             wave_custom_rgb(s_wedit, r / 3, v);
-            float y = 140.0f - k * 40.0f;
-            s_swatch[k]->SetPos(480.0f - 345.0f, y, 0.0f);
+            float y = OPT_ROW_Y(k);
+            s_swatch[k]->SetScale(0.8f, 0.8f, 1.0f); /* 28 -> 22 px: rows are 24 apart */
+            s_swatch[k]->SetPos(OPT_SWATCH_X + s_opt_dx, y, 0.0f);
             s_swatch[k]->SetColor(v[0], v[1], v[2], 1.0f);
-            if (s_swatch_sel && r == s_opt_sel - s_opt_sel % 3) s_swatch_sel->SetPos(480.0f - 345.0f, y, 0.0f);
+            if (s_swatch_sel && r == s_opt_sel - s_opt_sel % 3) s_swatch_sel->SetPos(OPT_SWATCH_X + s_opt_dx, y, 0.0f);
         }
         if (s_swatch_sel) /* ring on the colour being changed */
-            s_swatch_sel->SetColor(1.0f, 1.0f, 1.0f, s_opt_sel < 9 && s_opt_sel - s_opt_sel % 3 >= s_opt_top ? 1.0f : 0.0f);
+            s_swatch_sel->SetScale(0.8f, 0.8f, 1.0f), s_swatch_sel->SetColor(1.0f, 1.0f, 1.0f, s_opt_sel < 9 && s_opt_sel - s_opt_sel % 3 >= s_opt_top ? 1.0f : 0.0f);
         return;
     }
-    int on = s_opt_open && s_opt_mode == OPT_WAVE;
+    int on = OPT_SHOWN && s_opt_mode == OPT_WAVE;
     for (int k = 0; k < 8; k++) {
         if (!s_swatch[k]) continue;
         int r = s_opt_top + k;
@@ -3890,12 +4205,53 @@ static void swatch_draw(void) {
         }
         float c[3];
         wave_preset_rgb(r, c);
-        float y = 140.0f - k * 40.0f;
-        s_swatch[k]->SetPos(480.0f - 345.0f, y, 0.0f);
+        float y = OPT_ROW_Y(k);
+        s_swatch[k]->SetScale(0.8f, 0.8f, 1.0f);
+        s_swatch[k]->SetPos(OPT_SWATCH_X + s_opt_dx, y, 0.0f);
         s_swatch[k]->SetColor(c[0], c[1], c[2], 1.0f);
-        if (s_swatch_sel && r == s_opt_sel) s_swatch_sel->SetPos(480.0f - 345.0f, y, 0.0f);
+        if (s_swatch_sel && r == s_opt_sel) s_swatch_sel->SetPos(OPT_SWATCH_X + s_opt_dx, y, 0.0f);
     }
-    if (s_swatch_sel) s_swatch_sel->SetColor(1.0f, 1.0f, 1.0f, on ? 1.0f : 0.0f);
+    if (s_swatch_sel) s_swatch_sel->SetScale(0.8f, 0.8f, 1.0f), s_swatch_sel->SetColor(1.0f, 1.0f, 1.0f, on ? 1.0f : 0.0f);
+}
+
+/* every panel widget's meta alpha (B: the fade) */
+static void opt_meta(float e) {
+    ui::Widget *one[3] = {s_opt_bg, s_opt_title, s_opt_glow};
+    for (int i = 0; i < 3; i++) if (one[i]) one[i]->SetMetaAlpha(e);
+    for (int k = 0; k < OPT_ROWS; k++) if (s_opt_rows[k]) s_opt_rows[k]->SetMetaAlpha(e);
+    for (int k = 0; k < OPT_DIVS; k++) if (s_opt_div[k]) s_opt_div[k]->SetMetaAlpha(e);
+    for (int k = 0; k < 8; k++) if (s_swatch[k]) s_swatch[k]->SetMetaAlpha(e);
+    if (s_swatch_sel) s_swatch_sel->SetMetaAlpha(e);
+    for (int k = 0; k < SLIDERS; k++) {
+        if (s_sl_track[k]) s_sl_track[k]->SetMetaAlpha(e);
+        if (s_sl_fill[k]) s_sl_fill[k]->SetMetaAlpha(e);
+        if (s_sl_knob[k]) s_sl_knob[k]->SetMetaAlpha(e);
+    }
+}
+/* B, every frame: eases s_opt_vis toward the panel's state */
+static void opt_anim(void) {
+    static uint64_t t_last;
+    uint64_t now = now_us();
+    float dt = t_last ? (now - t_last) * 1e-6f : 0.0f;
+    t_last = now;
+    if (dt > 0.05f) dt = 0.05f;
+    float target = s_opt_open ? 1.0f : 0.0f;
+    if (s_opt_vis == target) return;
+    s_opt_vis += (target > s_opt_vis ? dt : -dt) / OPT_ANIM_S;
+    if (s_opt_vis > 1.0f) s_opt_vis = 1.0f;
+    if (s_opt_vis < 0.0f) s_opt_vis = 0.0f;
+    float v = s_opt_vis, e = v * v * (3.0f - 2.0f * v);
+    s_opt_dx = OPT_SLIDE * (1.0f - e);
+    opt_meta(e);
+    if (s_opt_vis <= 0.0f) { /* closed: everything hidden, ready to slide in again */
+        opt_draw();
+        return;
+    }
+    s_opt_place = 1;
+    opt_draw();
+    s_opt_place = 0;
+    static int logged;
+    if (s_opt_vis >= 1.0f && !logged++) xs_log("triangle menu: slid in %d px and faded in over %d ms", (int)OPT_SLIDE, (int)(OPT_ANIM_S * 1000.0f));
 }
 
 static void opt_set_mode(int m) {
@@ -4018,7 +4374,7 @@ static void wave_preview(void) {
  * categories and the apps in them, folders, hidden apps (user content). */
 static void reset_all_settings(void) {
     int roms = s_roms_on;
-    s_start_cat = -1, s_sort_az = 0, s_vol_level = 2, s_bat_on = 1, s_idle_opt = 1, s_roms_on = 0, s_sfx_on = 1;
+    s_start_cat = -1, s_sort = 0, s_vol_level = 2, s_anim_opt = 0, s_bat_on = 1, s_idle_opt = 1, s_roms_on = 0, s_sfx_on = 1;
     s_sub_off = 0, s_wave_preset = 1, s_log_verbose = 0, s_oled = 0, s_la_skip = 0;
     if (!s_icon_card) s_icon_card = 1, icons_restyle();
     if (s_icon_set) s_icon_set = 0, s_icon_restart = 1;
@@ -4041,15 +4397,59 @@ static void reset_all_settings(void) {
     xs_log("settings: reset to defaults (custom categories, folders, hidden apps kept)");
 }
 
-static void notif_open(const char *why);
+static void notif_open(const char *why, int taps);
+/* Sort: Manual starts from the order on screen (each list numbered as it is
+ * now), unless order.txt already has one */
+static void seed_order(void) {
+    uint64_t t0 = now_us();
+    int r = 0;
+    for (int c = 0; c < NCAT; c++)
+        for (int k = 0; s_list[c] && k < s_list_n[c]; k++)
+            if (s_list[c][k] < MAX_APPS) s_apps[s_list[c][k]].rank = (1 << 20) + k, r++;
+    Scratch s(sizeof(short) * (s_app_cap + 1));
+    for (int f = 1; s.p && f <= MAX_FOLDERS; f++) { /* folder contents, sorted as rebuild_flist does */
+        if (!s_folder_name[f - 1][0]) continue;
+        short *o = (short *)s.p;
+        int n = 0;
+        for (int i = 0; i < s_app_count; i++) {
+            if (s_folder_id[i] != f || s_apps[i].hidden) continue;
+            int j = n++;
+            while (j > 0 && app_before(i, o[j - 1])) o[j] = o[j - 1], j--;
+            o[j] = (short)i;
+        }
+        for (int k = 0; k < n; k++) s_apps[o[k]].rank = (1 << 20) + k, r++;
+    }
+    s_order_have = 1, s_order_dirty = 1;
+    s_state_dirty = 1, s_state_t = now_us();
+    xs_log("order: Manual seeded from the current order (%d apps, %d ms)", r, (int)((now_us() - t0) / 1000));
+}
+static void sort_set(int v) {
+    if (v == 2 && s_sort != 2 && !s_order_have && load_order() == 0) seed_order(); /* while s_sort is the old order */
+    s_sort = v;
+}
 /* X on an in-place XMB Settings row */
 static void cfg_activate(int r) {
     if (r == 25) { /* Notifications & Downloads: Sony's status bar back, its panel a tap away; O returns */
-        notif_open("XMB Settings > Notifications & Downloads");
+        notif_open("XMB Settings > Notifications & Downloads", 2); /* tap 1 opens Sony's panel, tap 2 closes it */
+        return;
+    }
+    if (r == 26) { /* About: nothing to change, the row and its sub line say it all */
+        xs_log("about: psp2xmb %s, github.com/originalflava/psp2xmb", PSP2XMB_VERSION);
+        return;
+    }
+    if (r >= INFO_DRV) { /* Storage / System Information: read-only */
+        static int logged;
+        if (!logged++) xs_log("xmb settings: info row %d, nothing to change", r);
         return;
     }
     if (r >= CFG_GROUP0) { /* a group: its list, in place */
         s_cfg_group = (r - CFG_GROUP0) % NGROUPS;
+        if (s_cfg_group == G_STORAGE) storage_read();
+        if (s_cfg_group == G_SYSINFO)
+            xs_log("system info: battery %d%%, health %d%%, %d cycles, %d mAh, temp %d, cpu %d bus %d gpu %d MHz, %d min left",
+                   scePowerGetBatteryLifePercent(), scePowerGetBatterySOH(), scePowerGetBatteryCycleCount(),
+                   scePowerGetBatteryFullCapacity(), scePowerGetBatteryTemp(), scePowerGetArmClockFrequency(),
+                   scePowerGetBusClockFrequency(), scePowerGetGpuClockFrequency(), scePowerGetBatteryLifeTime());
         rebuild_flist();
         s_item = 0;
         anim_snap(&s_item_anim, 0.0f);
@@ -4096,10 +4496,14 @@ static void cfg_activate(int r) {
         save_settings();
         xs_log("settings: sfx %s", s_sfx_on ? "on" : "off");
     } else if (r == 10) {
-        s_sort_az = !s_sort_az;
+        sort_set((s_sort + 1) % 3);
         save_settings();
         build_lists(); /* not lists_changed: that would close the Settings list we're in */
-        xs_log("settings: sort %s", s_sort_az ? "a-z" : "recent");
+        xs_log("settings: sort %s", s_sort == 2 ? "manual" : s_sort ? "a-z" : "recent");
+    } else if (r == 27) {
+        s_anim_opt = (s_anim_opt + 1) % 3;
+        save_settings();
+        xs_log("settings: scroll animation x%d%% (item %d ms, category %d ms)", (int)(k_anim_scale[s_anim_opt] * 100.0f), NAV_MS(ITEM_ANIM_MS), NAV_MS(CAT_ANIM_MS));
     } else if (r == 11) {
         s_vol_level = (s_vol_level + 1) % 3;
         sfx_volume(s_vol_level);
@@ -4201,10 +4605,39 @@ static void name_cat_begin(int c) {
     opt_set_mode(OPT_NAME);
     xs_log("custom category %d: keyboard open", c);
 }
-/* a custom category's icon: the texture of the built-in category it borrows */
+/* issue #18: icon NCAT_FIXED = the user's own PNG, ux0:data/psp2xmb/custom/
+ * category<1..4>.png (plain RGBA/RGB PNG, at most 128 x 128). Read only
+ * after boot (ucat_png_update); Game's icon stands in until then, or when
+ * the file is missing or refused */
+static int s_ucat_png_ok;
+static intrusive_ptr<graph::Surface> load_png_file(const char *path);
+static int ucat_png(int c) {
+    char path[64];
+    sceClibSnprintf(path, sizeof path, CUSTOM_DIR "category%d.png", c - NCAT_FIXED + 1);
+    SceIoStat st;
+    int there = sceIoGetstat(path, &st) >= 0;
+    if (!there || st.st_size > 128 * 1024) {
+        xs_log("custom category %d: %s %s, Game's icon instead", c, path, there ? "over 128 KB" : "not there");
+        return 0;
+    }
+    intrusive_ptr<graph::Surface> surf = load_png_file(path);
+    if (!surf.get() || surf->GetWidth() > 128 || surf->GetHeight() > 128) {
+        xs_log("custom category %d: %s not loaded or over 128 x 128, Game's icon instead", c, path);
+        return 0;
+    }
+    s_cat[c]->SetTexture(surf);
+    xs_log("custom category %d: own icon %s (%d x %d)", c, path, (int)surf->GetWidth(), (int)surf->GetHeight());
+    return 1;
+}
+/* a custom category's icon: the texture of the built-in category it borrows, or its own PNG */
 static void ucat_tex(int c) {
     if (c < NCAT_FIXED || c >= NCAT || !s_cat[c]) return;
-    ui::Widget *src = s_cat[s_ucat_icon[c - NCAT_FIXED]];
+    int ic = s_ucat_icon[c - NCAT_FIXED];
+    if (ic == UCAT_PNG) {
+        if (s_ucat_png_ok && ucat_png(c)) return;
+        ic = 4;
+    }
+    ui::Widget *src = s_cat[ic];
     if (!src) return;
     intrusive_ptr<graph::Surface> t;
     src->GetTexture(t);
@@ -4556,11 +4989,11 @@ static void opt_apply(void) {
     }
     case OPT_UCAT_ICON: { /* commits the pick, back to the category's panel */
         int c = s_ucat_cur;
-        if (cat_exists(c) && r >= 0 && r < NCAT_FIXED) {
+        if (cat_exists(c) && r >= 0 && r <= UCAT_PNG) {
             s_ucat_icon[c - NCAT_FIXED] = (uint8_t)r;
             ucat_tex(c);
             save_settings();
-            xs_log("custom category %d: icon of %s (picked from the list)", c, cat_name(r));
+            xs_log("custom category %d: icon of %s (picked from the list)", c, r == UCAT_PNG ? "its own PNG" : cat_name(r));
         }
         opt_set_mode(OPT_UCAT_ITEM);
         s_opt_sel = 1;
@@ -4711,7 +5144,7 @@ static int move_cat(int step) {
     s_selected = sel;
     s_item = s_item_cat[sel];
     anim_snap(&s_item_anim, (float)s_item);
-    anim_go(&s_cat_anim, (float)cat_vpos(sel), CAT_ANIM_MS);
+    anim_go(&s_cat_anim, (float)cat_vpos(sel), NAV_MS(CAT_ANIM_MS));
     s_state_dirty = 1; /* written by frame() once still (launch paths save at once) */
     if (s_arrange) set_label(); /* else layout_items names it as the new list comes in (#11) */
     return 1;
@@ -4724,7 +5157,7 @@ static int move_item(int it) {
     if (it < 0) it = 0;
     if (it == s_item) return 0;
     s_item = it;
-    anim_go(&s_item_anim, (float)it, ITEM_ANIM_MS);
+    anim_go(&s_item_anim, (float)it, NAV_MS(ITEM_ANIM_MS));
     return 1;
 }
 
@@ -4744,9 +5177,10 @@ static int s_strip_snap;
  * can be used. The same tap reaches the bar: its taps stay on under the XMB,
  * only its focus is off. O brings the XMB back. */
 static int s_notif;
-static void notif_open(const char *why) {
+static int s_notif_taps, s_notif_was_on; /* issue #17: clock-area taps left until the one that closes Sony's panel brings the XMB back */
+static void notif_open(const char *why, int taps) {
     if (s_notif) return;
-    s_notif = 1;
+    s_notif = 1, s_notif_taps = taps, s_notif_was_on = 1;
     if (s_page) s_page->Hide();
     xs_log("notifications: %s: XMB hidden, status bar shown with its taps, O returns", why);
 }
@@ -4775,7 +5209,7 @@ static void touch_input(void) {
             down = 2;
             static int logged_tap;
             if (!logged_tap) logged_tap = 1, xs_log("notifications: tap at %d,%d in the clock area (x >= 640, y < 88)", x, y);
-            notif_open("tap on the clock / top-right corner");
+            notif_open("tap on the clock / top-right corner", 1); /* this tap opened Sony's panel too */
             return;
         }
         if (y < 32) { /* the status bar's edge: not ours */
@@ -4912,26 +5346,44 @@ static void idle_tick(int active) {
     if (a > 1.0f) a = 1.0f;
     if (s_root && a != set) set = a, s_root->SetMetaAlpha(a * a * (3.0f - 2.0f * a));
 }
-/* key repeat for the side panel and the keyboard (the XMB lists have their
- * own, with the stick): D-pad held = a move now, again after 300 ms, then
- * every 200 ms speeding up 1.4x per step to 70 ms (PS3 feel) */
-static unsigned panel_repeat(unsigned buttons, unsigned pressed) {
-    static unsigned held;
-    static uint64_t next;
-    static int step_ms;
-    unsigned dir = buttons & (SCE_CTRL_UP | SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_RIGHT);
-    uint64_t t = now_us();
-    unsigned fire = 0;
-    if (dir != held || (pressed & dir)) {
-        fire = pressed & dir;
-        next = t + 300000, step_ms = 200;
-    } else if (dir && t >= next) {
-        fire = dir;
-        next = t + (uint64_t)step_ms * 1000;
-        step_ms = (int)(step_ms / 1.4f);
-        if (step_ms < 70) step_ms = 70;
+/* Key repeat, one axis (user, measured on the PS3 XMB: 743 intervals): a step
+ * on the press, the next 18 frames (300 ms) later, then one every 3 frames
+ * (50 ms), flat. A new direction (press or reversal) starts over; release
+ * resets. SceShell's frame isn't a steady vblank, so frames are counted from
+ * the press time ((t - t0) / 16666.67 us): no drift, and a hitch never fires
+ * a burst. */
+struct Rep {
+    int dir, last; /* last: repeat steps fired so far */
+    uint64_t t0;
+};
+static int rep_axis(Rep &st, int dir, uint64_t t, char axis) {
+    if (!dir) return st.dir = 0, 0;
+    int fire = 0;
+    if (dir != st.dir) st.dir = dir, st.t0 = t, st.last = 0, fire = 1;
+    else {
+        int f = (int)((t - st.t0) * 3 / 50000); /* frames since the press */
+        int k = f >= NAV_DELAY_FRAMES ? (f - NAV_DELAY_FRAMES) / NAV_REPEAT_FRAMES + 1 : 0;
+        if (k > st.last) st.last = k, fire = 1;
     }
-    held = dir;
+    if (fire && st.last == 1) { /* the per-step timing log is gone (verified: +300 ms, then 50 ms) */
+        static int logged;
+        if (!logged++) xs_log("key repeat: PS3 timing, %d frames then every %d", NAV_DELAY_FRAMES, NAV_REPEAT_FRAMES);
+    }
+    return fire;
+}
+/* the side panel and the keyboard (the XMB lists below use the same
+ * rep_axis): each axis repeats on its own; a D-pad press while the stick
+ * already holds that direction starts it over */
+static unsigned panel_repeat(unsigned buttons, unsigned pressed) {
+    static Rep h, v;
+    uint64_t t = now_us();
+    if (pressed & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) h.dir = 0;
+    if (pressed & (SCE_CTRL_UP | SCE_CTRL_DOWN)) v.dir = 0;
+    int hd = buttons & SCE_CTRL_RIGHT ? 1 : buttons & SCE_CTRL_LEFT ? -1 : 0;
+    int vd = buttons & SCE_CTRL_DOWN ? 1 : buttons & SCE_CTRL_UP ? -1 : 0;
+    unsigned fire = 0;
+    if (rep_axis(h, hd, t, 'h')) fire |= hd > 0 ? SCE_CTRL_RIGHT : SCE_CTRL_LEFT;
+    if (rep_axis(v, vd, t, 'v')) fire |= vd > 0 ? SCE_CTRL_DOWN : SCE_CTRL_UP;
     return fire;
 }
 /* Arrange categories: Left/Right picks one, X lifts it, Left/Right then
@@ -4957,7 +5409,7 @@ static void arrange_input(unsigned pressed) {
             for (int i = 0; i < NCAT; i++) s_cat_slide[i] = 0.0f;
             s_cat_slide[n] = (float)step; /* drawn from where it was, sliding over */
             s_swap_t = now_us();
-            anim_go(&s_cat_anim, (float)cat_vpos(s_selected), 150);
+            anim_go(&s_cat_anim, (float)cat_vpos(s_selected), NAV_MS(ARRANGE_ANIM_MS));
             sfx_play(SFX_CURSOR);
         }
         set_label();
@@ -5002,10 +5454,116 @@ static unsigned stick_dir(const SceCtrlData &pad) {
     }
     return stick;
 }
+/* ---------- Square = Move (user): pick the selected app or folder up,
+ * Left/Right carries it to another category, Square / X / O drops it.
+ * Nothing is written until the drop. */
+static int carry_movable(int e) {
+    if (e < 0) return 0;
+    if (e < MAX_APPS) return s_apps[e].system != 2 && !(s_apps[e].system == 1 && wcontains(s_apps[e].title, "troph")); /* XMB Settings, Trophies stay on top */
+    return e < ENTRY_CFG(0) && !s_open_folder; /* a folder, from its category's list */
+}
+static int carry_find(void) { /* the cursor back on the carried entry after the lists changed */
+    short *l = view_list();
+    for (int k = 0, n = view_n(); l && k < n; k++)
+        if (l[k] == s_carry) {
+            s_item = k;
+            anim_snap(&s_item_anim, (float)k);
+            return 1;
+        }
+    return 0;
+}
+static void carry_begin(void) {
+    if (s_open_folder == FOLDER_CFG) return;
+    int e = cur_entry(s_item);
+    if (!carry_movable(e)) {
+        xs_log("move: Square on entry %d: it can't be moved", e);
+        return;
+    }
+    s_carry = e, s_carry_cat = s_selected;
+    sfx_play(SFX_DECIDE);
+    xs_log("move: picked up %s in category %d", e < MAX_APPS ? s_apps[e].id : s_folder_name[e - MAX_APPS - 1], s_selected);
+}
+static void carry_drop(const char *how) {
+    int e = s_carry;
+    s_carry = -1;
+    if (s_selected != s_carry_cat) {
+        save_user_cats();
+        if (e >= MAX_APPS) folders_changed();
+    }
+    sfx_play(SFX_DECIDE);
+    xs_log("move: dropped (%s) in category %d (from %d)", how, s_selected, s_carry_cat);
+}
+static void carry_cat(int step) { /* Left/Right: the carried entry into the next category on the bar */
+    if (s_open_folder) return; /* inside a folder Left/Right mean nothing while carrying */
+    int c = cat_next(s_selected, step);
+    if (c < 0) return;
+    if (s_carry < MAX_APPS) {
+        s_apps[s_carry].cat = (char)c, s_apps[s_carry].user_cat = (char)c;
+    } else {
+        int id = s_carry - MAX_APPS;
+        s_folder_cat[id - 1] = (uint8_t)c;
+        for (int i = 0; i < s_app_count; i++) /* its apps follow, so a later Delete Folder leaves them here */
+            if (s_folder_id[i] == id) s_apps[i].cat = (char)c, s_apps[i].user_cat = (char)c;
+    }
+    move_cat(step);
+    build_lists();
+    carry_find();
+    sfx_play(SFX_CURSOR);
+}
+/* Up/Down: swaps it with its neighbour. Apps: Sort becomes Manual (seeded
+ * from what's on screen, so nothing jumps); folders: their slots swap */
+static void carry_step(int d) {
+    int e2 = cur_entry(s_item + d);
+    if (!carry_movable(e2) || (e2 < MAX_APPS) != (s_carry < MAX_APPS)) return; /* list end, a pinned row, or apps vs folders */
+    if (s_sort != 2) {
+        sort_set(2);
+        save_settings();
+        build_lists();
+        carry_find();
+        e2 = cur_entry(s_item + d);
+        xs_log("move: Up/Down while moving, Sort is Manual now");
+        if (!carry_movable(e2) || (e2 < MAX_APPS) != (s_carry < MAX_APPS)) return;
+    }
+    if (s_carry < MAX_APPS) {
+        short *l = view_list();
+        for (int k = 0, n = view_n(); k < n; k++) /* this list numbered as it stands, then the two swap */
+            if (l[k] < MAX_APPS) s_apps[l[k]].rank = (1 << 20) + k;
+        int t = s_apps[s_carry].rank;
+        s_apps[s_carry].rank = s_apps[e2].rank, s_apps[e2].rank = t;
+        s_order_dirty = 1;
+    } else {
+        int a = s_carry - MAX_APPS - 1, b = e2 - MAX_APPS - 1;
+        char nm[FOLDER_NAME];
+        sceClibMemcpy(nm, s_folder_name[a], FOLDER_NAME);
+        sceClibMemcpy(s_folder_name[a], s_folder_name[b], FOLDER_NAME);
+        sceClibMemcpy(s_folder_name[b], nm, FOLDER_NAME);
+        uint8_t ct = s_folder_cat[a];
+        s_folder_cat[a] = s_folder_cat[b], s_folder_cat[b] = ct;
+        for (int i = 0; i < s_app_count; i++)
+            if (s_folder_id[i] == a + 1) s_folder_id[i] = (uint8_t)(b + 1);
+            else if (s_folder_id[i] == b + 1) s_folder_id[i] = (uint8_t)(a + 1);
+        s_carry = ENTRY_FOLDER(b + 1);
+    }
+    s_state_dirty = 1, s_state_t = now_us(); /* written once still (state.txt, order.txt) */
+    build_lists();
+    carry_find();
+    sfx_play(SFX_CURSOR);
+    static int logged;
+    if (!logged++) xs_log("move: first Up/Down swap (%s)", s_carry < MAX_APPS ? "apps, Manual order" : "folders, slots");
+}
+static void carry_input(unsigned p) {
+    if (cur_entry(s_item) != s_carry && !carry_find()) { /* the lists were rebuilt under it (rescan) */
+        s_carry = -1;
+        xs_log("move: carried entry gone, put down");
+        return;
+    }
+    if (p & (SCE_CTRL_SQUARE | s_btn_ok | s_btn_back)) carry_drop(p & SCE_CTRL_SQUARE ? "Square" : "X / O");
+    else if (p & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) carry_cat(p & SCE_CTRL_RIGHT ? 1 : -1);
+    else if (p & (SCE_CTRL_UP | SCE_CTRL_DOWN)) carry_step(p & SCE_CTRL_DOWN ? 1 : -1);
+}
+
 static void handle_input(void) {
-    static unsigned held, old_buttons;
-    static uint64_t next_repeat;
-    static int repeat_ms;
+    static unsigned old_buttons;
     SceCtrlData pad;
     sce_paf_memset(&pad, 0, sizeof pad);
     sceCtrlPeekBufferPositive(0, &pad, 1);
@@ -5031,6 +5589,15 @@ static void handle_input(void) {
     if (s_launch_frames) return;
     if (s_notif) { /* notifications: the buttons are SceShell's, O brings the XMB back */
         if (pressed & s_btn_back) notif_close("O");
+        /* issue #17: the tap that closes Sony's panel (on the clock / its
+         * circle, as the one that opened it) brings the XMB back too; a finger
+         * still down from the opening tap doesn't count */
+        SceTouchData td;
+        sce_paf_memset(&td, 0, sizeof td);
+        int on = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &td, 1) >= 0 && td.reportNum > 0;
+        if (on && !s_notif_was_on && td.report[0].x / 2 >= 640 && td.report[0].y / 2 < 88 && --s_notif_taps <= 0)
+            notif_close("tap on the clock again");
+        s_notif_was_on = on;
         return;
     }
     /* the stick, once per frame; its new direction counts as a press */
@@ -5068,6 +5635,14 @@ static void handle_input(void) {
     if (s_arrange) {
         arrange_input(pressed | panel_repeat(pad.buttons, pressed));
         return;
+    }
+    if (s_carry >= 0) {
+        carry_input(pressed | stick_new);
+        return;
+    }
+    if (pressed & SCE_CTRL_SQUARE) {
+        carry_begin();
+        if (s_carry >= 0) return;
     }
     if (pressed & SCE_CTRL_SELECT) { /* XMB Settings > Select button */
         int app = select_app();
@@ -5108,25 +5683,18 @@ static void handle_input(void) {
         int it = s_item + ((pressed & SCE_CTRL_RTRIGGER) ? 5 : -5);
         if (it < 0) it = 0;
         if (it > n - 1) it = n > 0 ? n - 1 : 0;
-        if (it != s_item) s_item = it, s_rest_frames = 0, anim_go(&s_item_anim, (float)it, ITEM_ANIM_MS), sfx_play(SFX_CURSOR);
+        if (it != s_item) s_item = it, s_rest_frames = 0, anim_go(&s_item_anim, (float)it, NAV_MS(ITEM_ANIM_MS)), sfx_play(SFX_CURSOR);
         return;
     }
     unsigned dir = pad.buttons & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT | SCE_CTRL_UP | SCE_CTRL_DOWN);
     dir |= stick;
-    /* PS3 key repeat: 300 ms, then 200 ms, faster by 1.4x each time, down to 50 ms */
-    int move = 0;
+    /* PS3 key repeat (rep_axis): now, +300 ms, then every 50 ms. Left/Right
+     * wins over Up/Down as before (a held L/R resets the Up/Down axis) */
+    static Rep rep_h, rep_v;
     uint64_t t = now_us();
-    if (dir && dir != held) {
-        move = 1;
-        next_repeat = t + 300000;
-        repeat_ms = 200;
-    } else if (dir && t >= next_repeat) {
-        move = 1;
-        next_repeat = t + (uint64_t)repeat_ms * 1000;
-        repeat_ms = (int)(repeat_ms / 1.4f);
-        if (repeat_ms < 50) repeat_ms = 50;
-    }
-    held = dir;
+    int hd = dir & SCE_CTRL_RIGHT ? 1 : dir & SCE_CTRL_LEFT ? -1 : 0;
+    int vd = hd ? 0 : dir & SCE_CTRL_DOWN ? 1 : dir & SCE_CTRL_UP ? -1 : 0;
+    int move = rep_axis(rep_h, hd, t, 'H') | rep_axis(rep_v, vd, t, 'V');
     if (!move) {
         s_rest_frames++;
         return;
@@ -5143,11 +5711,11 @@ static void handle_input(void) {
     if (s_selected != c0 || s_item != i0) sfx_play(SFX_CURSOR); /* at an end: silent, as on the PS3 */
     else if (t - s_bounce_t > 250000) { /* at an end: the list nudges and settles (once per 250 ms when held) */
         s_bounce_t = t;
-        float k = (dir & (SCE_CTRL_DOWN | SCE_CTRL_RIGHT)) ? 0.14f : -0.14f;
+        float k = (dir & (SCE_CTRL_DOWN | SCE_CTRL_RIGHT)) ? BOUNCE_KICK : -BOUNCE_KICK;
         if (dir & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) anim_kick(&s_cat_anim, k, ITEM_ANIM_MS);
         else if (view_n() > 0) anim_kick(&s_item_anim, k, ITEM_ANIM_MS);
         static int logged;
-        if (!logged++) xs_log("bounce at list end");
+        if (!logged++) xs_log("bounce at list end (%d%% of a row: a tap)", (int)(BOUNCE_KICK * 100.0f + 0.5f));
     }
 }
 
@@ -5358,6 +5926,14 @@ static void ps_switch_poll(float x0) {
     if (s_ps_switch && ((pick & ~old_pick) || tapped)) pick_t = now;
     old_pick = pick;
     if (edge) {
+        /* user: PS pressed while the switcher was still closing from its Home
+         * card (pick_t pending, < 0.7 s) reopens it; flipping turned the XMB
+         * on under the cards with the D-pad driving it */
+        if (s_ps_switch && pick_t) {
+            moved = 0, home_t = now, pick_t = 0;
+            xs_log("ps: PS during the Home-card close, switcher stays on (strip x %d)", (int)x0);
+            return;
+        }
         s_ps_switch = !s_ps_switch, moved = 0, home_t = now, pick_t = 0;
         xs_log("ps: switcher %s (strip x %d)", s_ps_switch ? "on, XMB hidden" : "off", (int)x0);
         return;
@@ -6283,9 +6859,21 @@ static void frame(void *arg) {
     }
     update_dim();
     update_clock();
+    opt_anim();
+    tick_poll();
     opt_glow_pulse();
     cat_hd_update();
     glow_update();
+    {   /* issue #18: custom category PNGs, once, ~3 s after the theme (not on the boot path) */
+        static int frames;
+        if (s_theme_loaded && !s_ucat_png_ok && ++frames >= 180) {
+            s_ucat_png_ok = 1;
+            int n = 0;
+            for (int c = NCAT_FIXED; c < NCAT; c++)
+                if (cat_exists(c) && s_ucat_icon[c - NCAT_FIXED] == UCAT_PNG) ucat_tex(c), n++;
+            xs_log("custom category icons: %d own PNGs asked for", n);
+        }
+    }
     uint64_t lt0 = now_us();
     unsigned il0 = s_icon_loads;
     layout_bar();
@@ -7116,6 +7704,28 @@ static void ovr_apply(void) {
         xs_log("custom icon: wide, %s %s for the PS3 Style card", dst, cok ? "made" : "FAILED");
     }
 }
+/* Sony's apps: the icons folder's PS3 PNG copied into the cache as it is
+ * (nothing to convert). Done before the game pass (issue #13: with 700+
+ * games the Settings icons waited behind every game's conversion). */
+static void sys_icon_copy(int i, const char *path, const char *name) {
+    char to[64];
+    sceClibSnprintf(to, sizeof to, CACHE_DIR "%s", name);
+    SceIoStat st, ss;
+    int n = 0;
+    /* copied again when its size differs from the icons folder's
+     * (user: the 128 px set replaced the 64 px one, 4 KB -> 16 KB) */
+    int stale = sceIoGetstat(to, &st) < 0 || (sceIoGetstat(path, &ss) >= 0 && ss.st_size != st.st_size);
+    uint8_t *b = stale ? read_whole(path, &n, 64 * 1024) : NULL;
+    if (b) {
+        char old[64]; /* the DXT5 copy from 0.2.2 and before */
+        sceClibSnprintf(old, sizeof old, CACHE_DIR "%s_ps3.gxt", s_apps[i].id);
+        sceIoRemove(old), sceIoRemove(to), write_file(to, (const char *)b, n), sce_paf_free(b);
+    }
+    if (sceIoGetstat(to, &st) < 0) s_apps[i].icon_failed = 1;
+    static int logged;
+    if (!logged++) xs_log("icons: Sony apps use their PS3 PNG (%s -> %s, %u bytes%s%s)", path, to, (unsigned)st.st_size, b ? ", copied" : "", s_apps[i].icon_failed ? ", copy failed" : "");
+    s_cache_gen++;
+}
 static int cache_thread(SceSize, void *) {
     sceIoMkdir("ux0:data/psp2xmb", 0777);
     sceIoMkdir(CACHE_DIR, 0777);
@@ -7138,6 +7748,19 @@ static int cache_thread(SceSize, void *) {
     }
     char path[64], name[32];
     int made = 0;
+    { /* Sony's apps first: small copies, so Settings and XMB Settings never wait for the games */
+        int n_sys = 0;
+        uint64_t t = now_us();
+        for (int i = 0; i < s_app_count; i++)
+            if (s_apps[i].system != 3 && sys_ps3_name(i)) {
+                while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+                icon_src_path(i, path, sizeof path);
+                icon_cache_name(i, name, sizeof name);
+                sys_icon_copy(i, path, name);
+                n_sys++, made++;
+            }
+        xs_log("cache: %d Sony app icons ready first, %u ms (before the games)", n_sys, (unsigned)((now_us() - t) / 1000));
+    }
     /* icons first (small, needed for the list), then backgrounds */
     for (int pass = 0; pass < 1; pass++) /* pass 1 (backgrounds) parked */
         for (int i = 0; i < s_app_count; i++) {
@@ -7148,26 +7771,7 @@ static int cache_thread(SceSize, void *) {
             if (pass == 0) {
                 icon_src_path(i, path, sizeof path);
                 icon_cache_name(i, name, sizeof name);
-                if (sys_ps3_name(i)) { /* the icons folder's PNG as it is: nothing to make */
-                    char to[64];
-                    sceClibSnprintf(to, sizeof to, CACHE_DIR "%s", name);
-                    SceIoStat st, ss;
-                    int n = 0;
-                    /* copied again when its size differs from the icons folder's
-                     * (user: the 128 px set replaced the 64 px one, 4 KB -> 16 KB) */
-                    int stale = sceIoGetstat(to, &st) < 0 || (sceIoGetstat(path, &ss) >= 0 && ss.st_size != st.st_size);
-                    uint8_t *b = stale ? read_whole(path, &n, 64 * 1024) : NULL;
-                    if (b) {
-                        char old[64]; /* the DXT5 copy from 0.2.2 and before */
-                        sceClibSnprintf(old, sizeof old, CACHE_DIR "%s_ps3.gxt", s_apps[i].id);
-                        sceIoRemove(old), sceIoRemove(to), write_file(to, (const char *)b, n), sce_paf_free(b);
-                    }
-                    if (sceIoGetstat(to, &st) < 0) s_apps[i].icon_failed = 1;
-                    static int logged;
-                    if (!logged++) xs_log("icons: Sony apps use their PS3 PNG (%s -> %s, %u bytes%s%s)", path, to, (unsigned)st.st_size, b ? ", copied" : "", s_apps[i].icon_failed ? ", copy failed" : "");
-                    s_cache_gen++, made++;
-                    continue;
-                }
+                if (sys_ps3_name(i)) continue; /* copied before this pass (sys_icon_copy) */
                 int ps1 = ps1_extract(i);
                 if (ps1 && sceClibStrncmp(path, OVR_DIR, sizeof OVR_DIR - 1)) sceClibSnprintf(path, sizeof path, CACHE_DIR "%s_ps1i.png", s_apps[i].id); /* the case, both styles */
                 /* test8 log: booted in PS3 Style, icon_cache_name gave the card's name, so the
@@ -7379,13 +7983,14 @@ static void open_page(void) {
         s_opt_div[k] = s_page->FindChild(id);
         if (s_opt_div[k]) s_opt_div[k]->SetColor(1.0f, 1.0f, 1.0f, 0.0f), divs_found++;
     }
-    xs_log("options panel: %d dividers, selection glow in the colourway's hue (96x24 PNG, 8-18%%)", divs_found);
+    xs_log("options panel: %d dividers, selection glow in the colourway's hue (96x24 PNG, 8-18%%); panel texture: smooth gradient from 28%% over 170 px, line 35%% (rco test 52)", divs_found);
     s_opt_glow = s_page->FindChild("xmb_opt_glow");
     if (s_opt_glow) s_opt_glow->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
     xs_log("row glow %s", s_opt_glow ? "found" : "missing (old rco?)");
     xs_log("text shadow: PS3 25%% grey, clock 5%% (rco); secondary text %d%%", (int)(TXT_SECONDARY * 100.0f + 0.5f));
     xs_log("icon cache: %d slots (%d KB)", ICON_CACHE, ICON_CACHE * 16);
     swatch_draw(); /* hidden now: found after opt_draw, they sat at the centre until the Colour panel */
+    opt_meta(0.0f); /* B: the panel starts faded out; opt_anim brings it in */
     xs_log("colour swatches %s", s_swatch[0] && s_swatch_sel ? "found" : "missing (old rco?)");
     xs_log("focus glow %s (DXT5 gxt, 4 KB; the icons folder's PNG replaces it after boot)", s_glow ? "found" : "missing (old rco?)");
     s_dim_plane = s_page->FindChild("xmb_dim");
@@ -7413,8 +8018,8 @@ static void open_page(void) {
     if (s_clock) s_clock->SetPos(944.0f - 140.0f - 480.0f, 272.0f - 52.0f, 0.0f);
     s_battery = (ui::Text *)s_page->FindChild("xmb_battery");
     s_bat_bolt = s_page->FindChild("xmb_bat_bolt");
-    if (s_bat_bolt) s_bat_bolt->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
-    xs_log("clock: battery text %s, charging bolt %s", s_battery ? "found" : "missing (old rco?): % stays in the clock line", s_bat_bolt ? "found (steady)" : "missing");
+    if (s_bat_bolt) s_bat_bolt->SetColor(1.0f, 1.0f, 1.0f, 0.0f), s_bat_bolt->SetScale(1.1f, 1.1f, 1.0f); /* user: 10% larger */
+    xs_log("clock: battery text %s, charging bolt %s", s_battery ? "found" : "missing (old rco?): % stays in the clock line", s_bat_bolt ? "found (steady, 110%, 1 px lower)" : "missing");
     s_clock_line = s_page->FindChild("xmb_clock_line");
     if (s_clock_line) s_clock_line->SetPos(944.0f - 110.0f - 480.0f, 272.0f - 66.0f, 0.0f), s_clock_line->SetColor(1.0f, 1.0f, 1.0f, 0.25f);
     if (s_dim_plane) s_dim_plane->SetColor(0.0f, 0.0f, 0.0f, 0.0f), s_dim_plane->SetPos(0.0f, 0.0f, 0.0f);
