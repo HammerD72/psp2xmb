@@ -73,7 +73,7 @@ static volatile int s_log_len, s_log_lock, s_log_dropped;
 static int s_log_verbose;
 static int log_important(const char *l) {
     static const char *const k[] = {"fail", "error", "crash", "cannot", "missing", "not loaded", "disabled",
-                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "storage:", "system info:", "rpt:" /* TEMP: repeat timing check */};
+                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "storage:", "system info:"};
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
         if (sceClibStrstr(l, k[i])) return 1;
     return 0;
@@ -5365,11 +5365,9 @@ static int rep_axis(Rep &st, int dir, uint64_t t, char axis) {
         int k = f >= NAV_DELAY_FRAMES ? (f - NAV_DELAY_FRAMES) / NAV_REPEAT_FRAMES + 1 : 0;
         if (k > st.last) st.last = k, fire = 1;
     }
-    if (fire) { /* TEMP (repeat timing check): every step's time */
-        static uint64_t prev;
-        uint64_t s = sceKernelGetSystemTimeWide();
-        xs_log("rpt: %c%c step %d at %u us (+%u)", axis, dir > 0 ? '+' : '-', st.last, (unsigned)s, (unsigned)(s - prev));
-        prev = s;
+    if (fire && st.last == 1) { /* the per-step timing log is gone (verified: +300 ms, then 50 ms) */
+        static int logged;
+        if (!logged++) xs_log("key repeat: PS3 timing, %d frames then every %d", NAV_DELAY_FRAMES, NAV_REPEAT_FRAMES);
     }
     return fire;
 }
