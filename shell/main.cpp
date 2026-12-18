@@ -3261,7 +3261,7 @@ static void update_dim(void) {
         drawn = s_dim;
         s_dim_plane->SetColor(0.0f, 0.0f, 0.0f, 0.12f * s_dim); /* was 45%: "too on the nose" (user) */
         static int logged;
-        if (s_dim >= 1.0f && !logged++) xs_log("triangle menu: background dim 12%%, other items keep %d%% (PS3)", (int)((1.0f - DIM_FADE) * 100.0f + 0.5f));
+        if (s_dim >= 1.0f && !logged++) xs_log("triangle menu: background dim 12%%, other items keep %d%% (PS3); panel 65%% dark by the line to 95%% on the right, PS3 (issue #25, was 25-30%%)", (int)((1.0f - DIM_FADE) * 100.0f + 0.5f));
     }
 }
 

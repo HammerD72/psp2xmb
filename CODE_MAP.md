@@ -60,8 +60,8 @@ Use: find the symbol here, then read ~40 lines around file:line. Never read whol
 ## tools/make_icons.py (87 lines)
 - **functions**: canvas:11, save:17, settings:22, photo:34, music:39, video:46, game:50, network:57, utilities:66, emulators:72
 
-## tools/make_panel.py (63 lines)
-- **functions**: over:19, lerp:25, erf_cdf:27, gradient:37, chunk:58
+## tools/make_panel.py (69 lines)
+- **functions**: over:19, lerp:25, erf_cdf:27, gradient:37, chunk:64
 
 ## tools/make_rowglow.py (25 lines)
 - **functions**: chunk:20

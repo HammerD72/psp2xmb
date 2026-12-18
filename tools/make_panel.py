@@ -35,9 +35,15 @@ FEATHER = .44  # user (test 48): the lighter band by the line ended in a hard ed
                # (.55 -> .44), lighter still: s0 .40 -> .28, slit .35, shadow .35.
 
 def gradient(p):  # p: 0..1 across the panel
-    s0, s2 = (12/255, 12/255, 15/255, .25), (6/255, 6/255, 8/255, .30)  # user (0.3.1): right side .95 was "too dark, spooky"; 15% tried, 30% chosen
-    t = min(p / FEATHER, 1.0)
-    g = lerp(s0, s2, t * t * (3 - 2 * t))
+    # user (issue #25, a long title showed through the 30% panel): "match ps3",
+    # the CSS values above again: .65 by the line, .90 at 15%, .95 on the right.
+    # The first part is a smoothstep, so the band by the line has no hard edge.
+    s0, s1, s2 = (20/255, 20/255, 25/255, .65), (5/255, 5/255, 8/255, .90), (0, 0, 0, .95)
+    if p < .15:
+        t = p / .15
+        g = lerp(s0, s1, t * t * (3 - 2 * t))
+    else:
+        g = lerp(s1, s2, (p - .15) / .85)
     return (g[0] * 4, g[1] * 4, g[2] * 4, g[3])
 
 row = []
