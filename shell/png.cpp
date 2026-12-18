@@ -11,6 +11,7 @@
 
 #include "png.h"
 
+extern "C" void xs_log(const char *fmt, ...);
 extern "C" void xs_heap_sample(void); /* main.cpp: paf heap low-water mark */
 
 using namespace paf;
@@ -75,7 +76,7 @@ static void to_rgba(const Info &in, const uint8_t *row, int x, uint8_t *px) {
     }
 }
 
-uint8_t *png_decode_rgba(const uint8_t *data, int len, int *w_out, int *h_out, int shrink) {
+uint8_t *png_decode_rgba(uint8_t *data, int len, int *w_out, int *h_out, int shrink) {
     static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
     if (len < 33 || sceClibMemcmp(data, sig, 8) != 0) return NULL;
     Info in;
@@ -120,21 +121,29 @@ uint8_t *png_decode_rgba(const uint8_t *data, int len, int *w_out, int *h_out, i
     int f = shrink > 1 ? shrink : 1; /* keep every f-th pixel */
     int ow = in.w / f, oh = in.h / f;
     if (ow < 1 || oh < 1) return NULL; /* before any allocation: nothing to free */
-    uint8_t *z = (uint8_t *)sce_paf_malloc(idat_total);
-    uint8_t *raw = (uint8_t *)sce_paf_malloc(raw_size);
-    uint8_t *out = (uint8_t *)sce_paf_malloc(ow * oh * 4);
-    xs_heap_sample(); /* the decode's peak: file, packed data, every row and the pixels at once */
-    if (!z || !raw || !out) goto fail;
+    /* the IDAT payloads are joined inside the caller's file buffer (it is
+     * consumed): no second copy of the packed data. The write position never
+     * passes the chunk being read, and the next chunk is found first */
+    uint8_t *z = data;
     {
         int zp = 0;
         for (int p = 8; p + 12 <= len;) {
             uint32_t n = be32(data + p);
+            int next = p + 12 + (int)n;
             if (!sceClibMemcmp(data + p + 4, "IDAT", 4)) {
-                sceClibMemcpy(z + zp, data + p + 8, n);
+                sceClibMemmove(z + zp, data + p + 8, n);
                 zp += (int)n;
             }
-            p += 12 + (int)n;
+            p = next;
         }
+        static int logged;
+        if (!logged++) xs_log("png: packed data joined in the file buffer, no copy (%d KB saved on this one)", idat_total >> 10);
+    }
+    uint8_t *raw = (uint8_t *)sce_paf_malloc(raw_size);
+    uint8_t *out = (uint8_t *)sce_paf_malloc(ow * oh * 4);
+    xs_heap_sample(); /* the decode's peak: file, every row and the pixels at once */
+    if (!raw || !out) goto fail;
+    {
         int r = compress::Decompress(raw, raw_size, z, idat_total, compress::DecompressType_Zlib);
         if (r < 0) goto fail;
     }
@@ -199,13 +208,11 @@ uint8_t *png_decode_rgba(const uint8_t *data, int len, int *w_out, int *h_out, i
             }
         }
     }
-    sce_paf_free(z);
-    sce_paf_free(raw);
+    sce_paf_free(raw); /* z is the caller's buffer */
     *w_out = ow;
     *h_out = oh;
     return out;
 fail:
-    if (z) sce_paf_free(z);
     if (raw) sce_paf_free(raw);
     if (out) sce_paf_free(out);
     return NULL;
