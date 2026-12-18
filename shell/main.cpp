@@ -73,7 +73,7 @@ static volatile int s_log_len, s_log_lock, s_log_dropped;
 static int s_log_verbose;
 static int log_important(const char *l) {
     static const char *const k[] = {"fail", "error", "crash", "cannot", "missing", "not loaded", "disabled",
-                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "storage:", "system info:"};
+                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "storage:", "system info:"};
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
         if (sceClibStrstr(l, k[i])) return 1;
     return 0;
@@ -1411,6 +1411,15 @@ static int s_rom_n;
 static int s_rom_off_skipped;
 static void add_rom(const char *dir, const char *folder, const char *file, int dir_game = 0) {
     if (s_rom_n >= MAX_ROMS || s_app_count >= s_app_cap - 1) return;
+    { /* 0.3.1: <rom>.png beside a ROM is its icon, not a ROM (a PICO-8 cart, .p8.png, is both) */
+        int n = sceClibStrnlen(file, 256);
+        char x[8];
+        lower_copy(x, sizeof x, n > 4 ? file + n - 4 : file);
+        if (!dir_game && !sceClibStrncmp(x, ".png", 5)) {
+            lower_copy(x, sizeof x, n > 7 ? file + n - 7 : file);
+            if (sceClibStrncmp(x, ".p8.png", 8)) return;
+        }
+    }
     int core = rom_core(folder, file);
     if (core < 0) return;
     s_rom_seen[core]++;
@@ -7747,12 +7756,66 @@ static void sys_icon_copy(int i, const char *path, const char *name) {
     if (!logged++) xs_log("icons: Sony apps use their PS3 PNG (%s -> %s, %u bytes%s%s)", path, to, (unsigned)st.st_size, b ? ", copied" : "", s_apps[i].icon_failed ? ", copy failed" : "");
     s_cache_gen++;
 }
+/* 0.3.1, per-ROM icons (user): <rom name>.png beside the ROM (a game
+ * folder: <folder>.png beside it). Every boot, on this thread, after the XMB
+ * is up: one stat per ROM, a new or changed PNG made a 64 px cache file
+ * (<id>_round64e.png, the name rows load), then rows load it lazily through
+ * the 10-slot icon cache like any game: nothing more held, however many ROMs.
+ * Sources over 256 x 256 or 256 KB are skipped (the decoder holds the whole
+ * image for a moment: 256 KB at most). */
+static void rom_icons_pass(void) {
+    int found = 0, made = 0, big = 0;
+    for (int i = 0; i < s_app_count; i++) {
+        if (s_apps[i].system != 3) continue;
+        while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+        int k = s_rom_of[i];
+        char p[ROM_PATH + 8], name[32];
+        sceClibSnprintf(p, sizeof p, "%s", s_rom_path[k]);
+        int n = sceClibStrnlen(p, sizeof p), dot = -1;
+        for (int j = n - 1; j > 0 && p[j] != '/'; j--)
+            if (p[j] == '.') {
+                dot = j;
+                break;
+            }
+        if (dot > 0 && !rom_dir_console(s_rom_core[k])) n = dot;
+        sceClibSnprintf(p + n, sizeof p - n, ".png");
+        SceIoStat st, cst;
+        if (sceIoGetstat(p, &st) < 0) continue;
+        found++;
+        uint8_t hd[24];
+        int w = 0, h = 0;
+        SceUID fd = sceIoOpen(p, SCE_O_RDONLY, 0);
+        if (fd >= 0) {
+            if (sceIoRead(fd, hd, 24) == 24) w = hd[18] << 8 | hd[19], h = hd[22] << 8 | hd[23];
+            sceIoClose(fd);
+        }
+        if (w <= 0 || h <= 0 || w > 256 || h > 256 || st.st_size > 256 * 1024) {
+            if (!big++) xs_log("rom icons: %s is %d x %d, %u KB: over 256 x 256 or 256 KB, skipped", p, w, h, (unsigned)(st.st_size >> 10));
+            continue;
+        }
+        round_cache_name(i, name, sizeof name);
+        char c[96];
+        sceClibSnprintf(c, sizeof c, CACHE_DIR "%s", name);
+        if (sceIoGetstat(c, &cst) >= 0 && st.st_mtime.year * 10000000000ull + st.st_mtime.month * 100000000ull + st.st_mtime.day * 1000000ull +
+                                                     st.st_mtime.hour * 10000 + st.st_mtime.minute * 100 + st.st_mtime.second >
+                                                 cst.st_mtime.year * 10000000000ull + cst.st_mtime.month * 100000000ull + cst.st_mtime.day * 1000000ull +
+                                                     cst.st_mtime.hour * 10000 + cst.st_mtime.minute * 100 + cst.st_mtime.second)
+            sceIoRemove(c); /* the PNG changed since: made again */
+        s_convert_round = 0;
+        if (convert_to_cache(p, name, 1)) s_apps[i].icon_failed = 0, made++, s_cache_gen++;
+        sceKernelDelayThread(2000);
+    }
+    if (made) s_layout_gen++; /* rows bound with the placeholder: bound again */
+    xs_log("rom icons: %d PNGs beside ROMs, %d ready (64 px cache), %d skipped as too big", found, made, big);
+}
+
 static int cache_thread(SceSize, void *) {
     sceIoMkdir("ux0:data/psp2xmb", 0777);
     sceIoMkdir(CACHE_DIR, 0777);
     cache_wipe_if_old();
     int picked = s_ovr_app >= 0;
     ovr_apply();
+    rom_icons_pass(); /* every boot, before a skipped pass returns */
     if (!picked && cache_done_load()) {
         s_cache_skipped = 1;
         s_cache_gen++;
