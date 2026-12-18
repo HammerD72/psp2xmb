@@ -84,4 +84,4 @@ Use: find the symbol here, then read ~40 lines around file:line. Never read whol
 - CLAUDE.md (51): psp2xmb: PS3-style XMB inside SceShell (PS Vita 3.65 Enso, taiHEN `*main` plugin)
 - MAP.md (23): MAP: status at a glance (updated each session)
 - NOW.md (12): NOW (for you; overwritten each session)
-- README.md (121): Features
+- README.md (161): Features
