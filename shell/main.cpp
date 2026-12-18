@@ -208,6 +208,7 @@ static int s_clock_force;  /* redraw the clock line now */
 static int s_idle_opt = 1; /* XMB Settings "Idle dim": index into k_idle_s */
 static int s_la_skip; /* XMB Settings > Display > X button (user): 1 = X starts games and apps directly, no LiveArea */
 static int s_icon_card = 1; /* XMB Settings > Display > Icon style (user): 1 = XMB Style (default): every app an 80x45 card; 0 = Vita Style, exactly as main */
+static int s_rom_auto; /* XMB Settings > ROMs & Emulators > Automatic ROM icons (experimental, 0.3.1): RetroArch's thumbnails */
 static int s_oled; /* XMB Settings > Display > OLED care (user, PCH-1000 burn-in): clock drifts and fades, Idle dim never Off */
 static const int k_idle_s[5] = {0, 30, 60, 300, 600};
 static const char *const k_idle_name[5] = {"Off", "30 seconds", "1 minute", "5 minutes", "10 minutes"};
@@ -464,7 +465,7 @@ static void load_theme_icons(void);
 static void cat_hd_update(void);
 static void glow_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
-#define CFG_ROWS 28 /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
+#define CFG_ROWS 29 /* + Automatic ROM icons (28) */ /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
 #define ROM_CONSOLES 34 /* +ScummVM, PICO-8, RPG Maker, Flash (0.3.1) */ /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
 #define EMU_LEN 24 /* "@mednafen_pce_fast" (Emu4Vita++ core) + NUL */
 /* with ROMs shown, one "<console> emulator" row per console follows */
@@ -1247,7 +1248,7 @@ static int cfg_group_rows(int g, short *out) {
         {0, 14, 2, 16, -1},   /* Start in, Arrange, Show / Hide, Custom categories */
         {10, 27, 19, 12, 13, 23, 24, 22, 21, -1}, /* Sort, Scroll animation, Game info line, Battery, Idle dim, X button, Icon style, OLED care, Debug log */
         {9, 11, -1},          /* Sounds, Volume */
-        {15, -1}};            /* ROMs, then one emulator row per console */
+        {15, 28, -1}};        /* ROMs, Automatic ROM icons, then one emulator row per console */
     int n = 0;
     for (int i = 0; i < 10 && rows[g][i] >= 0; i++) out[n++] = (short)rows[g][i];
     if (g == G_ROMS && s_roms_on) {
@@ -3511,6 +3512,7 @@ static void save_settings_now(void) {
     }
     if (s_sub_off) n += sceClibSnprintf(b + n, sizeof b - n, "subline 0\n");
     if (s_oled) n += sceClibSnprintf(b + n, sizeof b - n, "oled 1\n");
+    if (s_rom_auto) n += sceClibSnprintf(b + n, sizeof b - n, "romauto 1\n");
     if (s_la_skip) n += sceClibSnprintf(b + n, sizeof b - n, "laskip 1\n");
     if (!s_icon_card) n += sceClibSnprintf(b + n, sizeof b - n, "iconvita 1\n");
     if (s_icon_set) n += sceClibSnprintf(b + n, sizeof b - n, "icons theme\n");
@@ -3552,6 +3554,7 @@ static void load_settings(void) {
         if (sceClibStrncmp(l, "roms ", 5) == 0) s_roms_on = l[5] == '1';
         if (sceClibStrncmp(l, "subline 0", 9) == 0) s_sub_off = 1;
         if (sceClibStrncmp(l, "oled 1", 6) == 0) s_oled = 1;
+        if (sceClibStrncmp(l, "romauto 1", 9) == 0) s_rom_auto = 1;
         if (sceClibStrncmp(l, "laskip 1", 8) == 0) s_la_skip = 1;
         if (sceClibStrncmp(l, "iconvita 1", 10) == 0) s_icon_card = 0;
         if (sceClibStrncmp(l, "icons theme", 11) == 0) s_icon_set = 1;
@@ -3833,6 +3836,9 @@ static void cfg_line(int r, wchar_t *line) {
     } else if (r == 23) {
         w_copy(line, 64, L"X button:  ");
         w_cat_ascii(line, 64, s_la_skip ? "Starts the game" : "Opens LiveArea");
+    } else if (r == 28) {
+        w_copy(line, 64, L"Automatic ROM icons:  ");
+        w_cat_ascii(line, 64, s_rom_auto ? "On (experimental)" : "Off");
     } else if (r == 22) {
         w_copy(line, 64, L"OLED care:  ");
         w_cat_ascii(line, 64, s_oled ? "On" : "Off");
@@ -4452,7 +4458,7 @@ static void wave_preview(void) {
 static void reset_all_settings(void) {
     int roms = s_roms_on;
     s_start_cat = -1, s_sort = 0, s_vol_level = 2, s_anim_opt = 0, s_bat_on = 1, s_idle_opt = 1, s_roms_on = 0, s_sfx_on = 1;
-    s_sub_off = 0, s_wave_preset = 1, s_log_verbose = 0, s_oled = 0, s_la_skip = 0;
+    s_sub_off = 0, s_wave_preset = 1, s_log_verbose = 0, s_oled = 0, s_la_skip = 0, s_rom_auto = 0;
     if (!s_icon_card) s_icon_card = 1, icons_restyle();
     if (s_icon_set) s_icon_set = 0, s_icon_restart = 1;
     wave_set_ribbon_off(0);
@@ -4621,6 +4627,11 @@ static void cfg_activate(int r) {
         s_la_skip = !s_la_skip;
         save_settings();
         xs_log("settings: X button %s", s_la_skip ? "starts games directly (Triangle > Open LiveArea for the LiveArea)" : "opens the LiveArea");
+    } else if (r == 28) { /* the ROM pass again now (the cache thread, once it's idle) */
+        s_rom_auto = !s_rom_auto;
+        save_settings();
+        if (s_cache_done) start_cache_thread();
+        xs_log("settings: Automatic ROM icons %s", s_rom_auto ? "on (RetroArch box art if small, else title screen)" : "off (own PNGs only)");
     } else if (r == 22) {
         s_oled = !s_oled;
         save_settings();
@@ -7872,8 +7883,36 @@ static void console_icons_pass(void) {
     xs_log("console icons: %d own, %d from RetroArch's XMB set, %d with the folder icon", own, ra, none);
 }
 
+/* Automatic ROM icons (user, experimental): RetroArch's own thumbnails,
+ * ux0:data/retroarch/thumbnails/<console>/Named_Boxarts/<rom>.png when it's
+ * small enough (most box art isn't), else Named_Titles (the title screen).
+ * <rom> as RetroArch names it: the file name, no extension, &*:`<>?\| -> _ */
+static int rom_thumb(int k, char *out, int size, SceIoStat &st, int *kind) {
+    const char *f = s_rom_path[k];
+    for (const char *q = f; *q; q++)
+        if (*q == '/') f = q + 1;
+    char b[96];
+    int n = 0;
+    for (; f[n] && n < (int)sizeof b - 1; n++) {
+        char c = f[n];
+        b[n] = c == '&' || c == '*' || c == ':' || c == '`' || c == '<' || c == '>' || c == '?' || c == '\\' || c == '|' || c == '"' ? '_' : c;
+    }
+    b[n] = 0;
+    if (!rom_dir_console(s_rom_core[k]))
+        for (int j = n - 1; j > 0; j--)
+            if (b[j] == '.') {
+                b[j] = 0;
+                break;
+            }
+    static const char *const kinds[2] = {"Named_Boxarts", "Named_Titles"};
+    for (int t = 0; t < 2; t++) {
+        sceClibSnprintf(out, size, "ux0:data/retroarch/thumbnails/%s/%s/%s.png", k_ra_icon[s_rom_core[k]], kinds[t], b);
+        if (sceIoGetstat(out, &st) >= 0 && png_small(out, st)) return *kind = t, 1;
+    }
+    return 0;
+}
 static void rom_icons_pass(void) {
-    int found = 0, made = 0, big = 0;
+    int found = 0, made = 0, big = 0, autos[2] = {0, 0}, dropped = 0;
     for (int i = 0; i < s_app_count; i++) {
         if (s_apps[i].system != 3) continue;
         while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
@@ -7889,22 +7928,31 @@ static void rom_icons_pass(void) {
         if (dot > 0 && !rom_dir_console(s_rom_core[k])) n = dot;
         sceClibSnprintf(p + n, sizeof p - n, ".png");
         SceIoStat st, cst;
-        if (sceIoGetstat(p, &st) < 0) continue;
-        found++;
-        if (!png_small(p, st)) {
-            if (!big++) xs_log("rom icons: %s over 256 x 256 or 256 KB, skipped", p);
-            continue;
-        }
         round_cache_name(i, name, sizeof name);
         char c[96];
         sceClibSnprintf(c, sizeof c, CACHE_DIR "%s", name);
+        int src = sceIoGetstat(p, &st) >= 0; /* your own PNG first */
+        if (src) {
+            found++;
+            if (!png_small(p, st)) {
+                if (!big++) xs_log("rom icons: %s over 256 x 256 or 256 KB, skipped", p);
+                src = 0;
+            }
+        }
+        int kind = -1;
+        if (!src && s_rom_auto && rom_thumb(k, p, sizeof p, st, &kind)) src = 1, autos[kind]++;
+        if (!src) { /* none (any more): an icon made earlier goes, the placeholder again */
+            if (sceIoGetstat(c, &cst) >= 0) sceIoRemove(c), dropped++;
+            continue;
+        }
         if (sceIoGetstat(c, &cst) >= 0 && dt_key(st.st_mtime) > dt_key(cst.st_mtime)) sceIoRemove(c); /* the PNG changed since: made again */
         s_convert_round = 0;
         if (convert_to_cache(p, name, 1)) s_apps[i].icon_failed = 0, made++, s_cache_gen++;
         sceKernelDelayThread(2000);
     }
     if (made) s_layout_gen++; /* rows bound with the placeholder: bound again */
-    xs_log("rom icons: %d PNGs beside ROMs, %d ready (64 px cache), %d skipped as too big", found, made, big);
+    xs_log("rom icons: %d PNGs beside ROMs, %d ready (64 px cache), %d skipped as too big; automatic %s: %d box art, %d title screens; %d old icons removed",
+           found, made, big, s_rom_auto ? "on" : "off", autos[0], autos[1], dropped);
 }
 
 static int cache_thread(SceSize, void *) {
