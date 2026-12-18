@@ -3178,6 +3178,10 @@ static int s_opt_place;
 #define OPT_TITLE_Y PS3_Y(310.0f)                /* PS3 "Sort By" */
 #define OPT_WAVE_INDENT 28.0f                     /* names right of the colour swatches */
 #define OPT_SWATCH_X (679.0f - 480.0f)
+/* the selected row's glow, stretched from the RCO's 360x44: OPT_GLOW_SY
+ * sets its vertical falloff (user: "mooore feathering"; 0.6 looked like a bar,
+ * 1.4 = ~62 px tall, sigma ~11 px, nearly gone at the next row) */
+#define OPT_GLOW_SY 1.4f
 
 void w_copy(wchar_t *d, int n, const wchar_t *a) {
     int i = 0;
@@ -3846,6 +3850,28 @@ static void opt_line(int r, wchar_t *line) {
 
 #define OPT_VISIBLE OPT_ROWS
 static void swatch_draw(void);
+/* the ticker on one panel row: scrolls only the selected row, only when its
+ * text is wider than the box (bw); s_tick: rows scrolling now. Called from
+ * opt_draw's full pass only (the slide doesn't touch the strings) */
+static unsigned s_tick;
+static void tick_row(ui::Text *t, int k, int sel, float bw) {
+    int on = 0;
+    if (sel) {
+        math::v2 b;
+        on = t->GetBounds(b) >= 0 && b.extract_x() > bw + 1.0f;
+        static int logged;
+        if (logged < 3) logged++, xs_log("triangle menu: ticker row %d, text %d px in a %d px box: %s", k, (int)b.extract_x(), (int)bw, on ? "scrolls" : "fits");
+    }
+    if (on) { /* every full draw: SetString just reset the row */
+        int e = t->StartAutoScroll(ui::Text::SCROLL_TYPE_HORIZONTAL);
+        static int logged;
+        if (!logged++) xs_log("triangle menu: ticker started 0x%08X", e);
+        s_tick |= 1u << k;
+    } else if (!on && (s_tick >> k & 1)) {
+        t->StopAutoScroll();
+        s_tick &= ~(1u << k);
+    }
+}
 static void opt_draw(void) {
     float a = OPT_SHOWN ? 1.0f : 0.0f;
     if (s_opt_bg) {
@@ -3922,10 +3948,11 @@ static void opt_draw(void) {
         int r = s_opt_top + k;
         float rx = OPT_RX + (s_opt_mode == OPT_WAVE || s_opt_mode == OPT_WAVE_EDIT ? OPT_WAVE_INDENT : 0.0f) + s_opt_dx, ry = OPT_ROW_Y(k);
         if (s_opt_place) { /* sliding: strings and colours stay as they are */
-            t->SetPos(rx, ry, 0.0f);
+            t->SetPos(rx + (OPT_TXT_W - (rx - OPT_RX - s_opt_dx) - 340.0f) * 0.5f, ry, 0.0f);
             continue;
         }
         if (!OPT_SHOWN || r >= n || k >= shown) {
+            tick_row(t, k, 0, 0.0f);
             t->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
             continue;
         }
@@ -3934,6 +3961,13 @@ static void opt_draw(void) {
         if (s_opt_mode == OPT_HIDDEN && n == 0) w_copy(line, 64, L"(none)");
         t->SetString(paf::wstring(line));
         int sel = s_opt_mode != OPT_INFO && r == s_opt_sel;
+        /* ticker (user): the box is the panel's text area, so a longer line is
+         * cut at its edge and the selected one scrolls across (paf's own auto
+         * scroll, as Sony's lists); placed by its left edge */
+        float ind = rx - OPT_RX - s_opt_dx, bw = OPT_TXT_W - ind;
+        t->SetSize(bw, 44.0f, 0.0f);
+        rx += (bw - 340.0f) * 0.5f;
+        tick_row(t, k, sel, bw);
         t->SetPos(rx, ry, 0.0f); /* fixed X: no shift on focus */
         t->SetColor(1.0f, 1.0f, 1.0f, s_opt_mode == OPT_INFO ? (r == 0 ? 1.0f : 0.8f) : sel ? 1.0f : TXT_SECONDARY);
         if (sel) glow_y = ry, glow_x = OPT_TXT_CX + s_opt_dx;
@@ -3958,7 +3992,7 @@ static void opt_draw(void) {
     s_opt_glow_y = OPT_SHOWN ? glow_y : -1000.0f;
     s_opt_glow_x = glow_x - s_opt_dx;
     if (s_opt_glow) {
-        s_opt_glow->SetScale(OPT_TXT_W / 360.0f, 0.6f, 1.0f); /* 360x44 in the RCO: the text area, one 24 px row */
+        s_opt_glow->SetScale(OPT_TXT_W / 360.0f, OPT_GLOW_SY, 1.0f); /* 360x44 in the RCO: the text area wide, softly feathered */
         if (s_opt_glow_y > -999.0f) s_opt_glow->SetPos(glow_x, glow_y, 0.0f);
         else s_opt_glow->SetColor(1.0f, 1.0f, 1.0f, 0.0f);
     }
