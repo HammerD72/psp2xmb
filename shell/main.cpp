@@ -647,6 +647,9 @@ static int system_listed(const char *id, const wchar_t *t) {
                                        "NPXS10092" /* Calendar BG */,        "NPXS10101" /* BG Copy Result Browser */, NULL};
     for (int i = 0; junk[i]; i++)
         if (!sceClibStrncmp(id, junk[i], 9)) return 0;
+    /* by title ID: 3.65 calls Trophies "Trophy Collection" (no "trophies" in
+     * it), and Welcome Park never matched; both were missing from the XMB */
+    if (!sceClibStrncmp(id, "NPXS10007", 9) || !sceClibStrncmp(id, "NPXS10008", 9)) return 1;
     static const char *const k[] = {"settings", "content manager", "photo", "camera", "music", "video", "browser",
                                     "store", "party", "message", "near", "friends", "trophies", "calendar", "email",
                                     "welcome park", "ps4 link", "remote play", NULL};
@@ -715,6 +718,7 @@ static int homebrew_cat(const char *id, const wchar_t *t) {
     return 4; /* Game */
 }
 
+void w_copy(wchar_t *d, int n, const wchar_t *a);
 static void scan_dir(const char *base, int system, Scratch &sfo, int limit) {
     SceUID d = sceIoDopen(base);
     if (d < 0) {
@@ -754,6 +758,9 @@ static void scan_dir(const char *base, int system, Scratch &sfo, int limit) {
                 if (logged++ < 3) xs_log("apps: %s version %s from ux0:patch (game %s)", a->id, a->version, base_ver[0] ? base_ver : "-");
             }
         }
+        if (!got && system && !sceClibStrncmp(a->id, "NPXS10007", 9)) w_copy(a->title, 64, L"Welcome Park"), got = 1;
+        if (!got && system && !sceClibStrncmp(a->id, "NPXS10008", 9)) w_copy(a->title, 64, L"Trophy Collection"), got = 1;
+        if (system && (!sceClibStrncmp(a->id, "NPXS10007", 9) || !sceClibStrncmp(a->id, "NPXS10008", 9))) xs_log("apps: %s listed by title ID (title %s)", a->id, got ? "ok" : "none");
         if (!got) {
             if (system) continue; /* background services have no title: not apps */
             utf8_to_w(a->id, 9, a->title, 64);
@@ -1587,7 +1594,7 @@ static void icons_boot_check(void);
  * ux0:app folder's name and modified time; while nothing was installed,
  * updated or removed, boot reads that one file instead of 54 param.sfo files */
 #define APPS_CACHE "ux0:data/psp2xmb/apps.bin"
-#define APPS_CACHE_MAGIC 0x31505841u /* "AXP1" */
+#define APPS_CACHE_MAGIC 0x32505841u /* "AXP2": rescan once so Welcome Park and Trophies join */
 static uint32_t apps_key(void) {
     uint32_t h = 2166136261u;
     /* ux0:patch too: a game update changes the version shown (issue #10) */
