@@ -39,6 +39,7 @@ psp2xmb is a taiHEN plugin that turns the LiveArea home screen into a PS3-style 
 - **Idle dim**: the screen dims after 30 seconds to 10 minutes, or never.
 - **OLED care**: the clock drifts a few pixels, gets softer and fades after 15 seconds.
 - **Switcher shortcuts**: the PS Store row at the bottom of the PS button's app switcher is hidden by default. Set it to Shown if you use QLInstaller's shortcuts there.
+- **Menu size**: Normal, Large (x1.15) or PSP (x1.25). Icons, titles, spacing and the clock grow together, for a look closer to the PSP.
 
 ### Navigation
 - **PS3 key repeat**: one step on the press, the next after 300 ms, then one every 50 ms. Reversing direction starts over. Same in the XMB, the Triangle menu and the keyboard.
@@ -102,7 +103,7 @@ Everything is in **Settings → XMB Settings**, in PS3-style submenus:
 |---|---|
 | **Theme** | Wave colour, Icons (PS3 / Theme folder) |
 | **Categories** | Start in, Arrange categories, Show / Hide Categories, Custom categories |
-| **Display** | Sort, Scroll animation, Game info line, Battery %, Idle dim, X button, Icon style, OLED care, Switcher shortcuts, Debug log |
+| **Display** | Sort, Scroll animation, Menu size, Game info line, Battery %, Idle dim, X button, Icon style, OLED care, Switcher shortcuts, Debug log |
 | **Sound** | Sounds, Sound volume |
 | **Select button** | Off or Arrange categories |
 | **Hidden apps** | bring hidden apps back |
