@@ -2508,7 +2508,12 @@ static void layout_items(void) {
         /* H9 ring slots (user): slot k always holds the entry at a position
          * == k (mod 9), so a scroll step re-binds one row (title, icon),
          * not all nine */
-        int base = s_item - ITEMS_ABOVE;
+        /* issue #33: scrolling down, the row above the bar lost its slot on the
+         * press and vanished; while the list is still moving down it keeps
+         * one more slot above (the 9th below is off-screen anyway) */
+        int base = s_item - ITEMS_ABOVE - (s_item_scroll < (float)s_item - 0.01f ? 1 : 0);
+        static int above_logged;
+        if (base < s_item - ITEMS_ABOVE && !above_logged++) xs_log("scroll: moving down, the row leaving the top keeps its slot and fades out (issue #33)");
         int pos = base + ((k - base) % ITEM_SLOTS + ITEM_SLOTS) % ITEM_SLOTS;
         int i = show ? cur_entry(pos) : -1;
         int valid = i >= 0;
@@ -2598,7 +2603,8 @@ static void layout_items(void) {
         /* PS3 (user's screenshot): focus 1, the rows below an even ~55% grey,
          * fading after the third; above the bar 0.45 */
         float alpha;
-        if (r < 0.0f) alpha = 0.45f + 0.55f * f;
+        if (r < -1.0f) alpha = 0.45f * (r > -2.0f ? 2.0f + r : 0.0f); /* #33: fades out leaving the top, in coming back */
+        else if (r < 0.0f) alpha = 0.45f + 0.55f * f;
         else if (d <= 1.0f) alpha = 0.55f + 0.45f * f;
         else if (d <= 3.0f) alpha = 0.55f;
         else if (d <= 4.0f) alpha = 0.55f - 0.2f * (d - 3.0f);
