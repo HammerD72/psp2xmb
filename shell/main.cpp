@@ -5617,12 +5617,19 @@ static uint64_t s_notif_t0;           /* when notifications opened */
 static void notif_open(const char *why, int auto_tap) {
     if (s_notif) return;
     s_notif = 1, s_notif_auto = auto_tap, s_notif_seen = 0, s_notif_t0 = now_us();
+    SceIoStat st;
+    if (auto_tap && sceIoGetstat("ux0:data/psp2xmb/notif_press.pending", &st) >= 0) { /* the last press never finished: SceShell went down */
+        write_file("ux0:data/psp2xmb/notif_press.off", "1", 1);
+        sceIoRemove("ux0:data/psp2xmb/notif_press.pending");
+        xs_log("notifications: the last bubble press crashed, it is off now; a posted touch only (issue #26)");
+    }
     if (s_page) s_page->Hide();
     xs_log("notifications: %s: XMB hidden, status bar shown with its taps, O returns", why);
 }
 static void notif_close(const char *why) {
     if (!s_notif) return;
     s_notif = 0;
+    if (s_notif_auto == 1) s_notif_auto = 0, sceIoRemove("ux0:data/psp2xmb/notif_press.pending"); /* closed normally: the press didn't crash */
     if (s_page) s_page->Show();
     xs_log("notifications: closed (%s), XMB back", why);
 }
@@ -6249,6 +6256,8 @@ static float pos_y(ui::Widget *w);
 #define NOTIF_HOLDER 0x5BA2D706u
 #define NOTIF_LIST 0x4607A687u
 #define NOTIF_BUBBLE 0x718CB7FFu
+#define NOTIF_PENDING "ux0:data/psp2xmb/notif_press.pending"
+#define NOTIF_OFF "ux0:data/psp2xmb/notif_press.off"
 static int notif_list_up(void) {
     ui::Widget *h = s_statusbar ? find_hash(s_statusbar, NOTIF_HOLDER, 0) : NULL;
     if (!h) return 0;
@@ -6270,32 +6279,46 @@ static void notif_tick(void) {
     }
     frames++;
     uint64_t ms = (now_us() - s_notif_t0) / 1000;
-    /* 6 frames in: the bar is shown and takes taps again (frame() did that) */
-    if (s_notif_auto && frames == 6) {
+    /* 6 frames in (the bar shown, taking taps): the bubble pressed through
+     * paf's own button call (test 312: a posted touch at 920,45 did nothing);
+     * guarded like the LiveArea X gate: a press that took SceShell down
+     * leaves NOTIF_PENDING, the next boot turns the press off (NOTIF_OFF).
+     * 24 frames later, no list yet: a posted touch on the bubble as well. */
+    if (s_notif_auto && (frames == 6 || frames == 30) && !s_notif_seen) {
         ui::Widget *b = s_statusbar ? find_hash(s_statusbar, NOTIF_BUBBLE, 0) : NULL;
-        float x = 0.0f, y = 0.0f;
-        for (ui::Widget *w = b; w; w = w->GetParent()) x += pos_x(w), y += pos_y(w);
-        tx = 480 + (int)x, ty = 272 - (int)y;
-        int ok = b && tx >= 700 && tx <= 959 && ty >= 0 && ty <= 120;
-        if (!ok) tx = 920, ty = 45; /* where users tap it (test 311: 903-935, 37-53) */
-        env = b ? b->GetEnvironment() : NULL;
-        if (!env) {
-            xs_log("notifications: bubble %s, no environment: tap it yourself", b ? "found" : "not found");
+        SceIoStat st;
+        if (!b) {
+            xs_log("notifications: Sony's bubble not found (issue #26): tap it yourself");
             s_notif_auto = 0;
-        } else {
-            xs_log("notifications: tapping Sony's bubble at %d,%d (%s)", tx, ty, ok ? "its place" : "usual place, its own was off-screen");
-            ui::wutil::PostTouchScreenEvent(env, ui::EV_TOUCH_PRESS, inputdevice::touchscreen::Data::STATE_PRESS, tx, ty, 128, 0);
-            release = 2;
+        } else if (frames == 6 && sceIoGetstat(NOTIF_OFF, &st) < 0) {
+            write_file(NOTIF_PENDING, "1", 1);
+            const char *ty = b->GetTypeName();
+            int r = ((ui::ButtonBase *)b)->DoButtonEvent(ui::ButtonBase::CB_BTN_DECIDE);
+            xs_log("notifications: Sony's bubble (%s) pressed: 0x%08X (issue #26)", ty ? ty : "?", r);
+        } else if (frames == 30) {
+            float x = 0.0f, y = 0.0f;
+            for (ui::Widget *w = b; w; w = w->GetParent()) x += pos_x(w), y += pos_y(w);
+            tx = 480 + (int)x, ty = 272 - (int)y;
+            int ok = tx >= 700 && tx <= 959 && ty >= 0 && ty <= 120;
+            xs_log("notifications: no list after the press, posting a touch (bubble sums to %d,%d, own %d,%d) (issue #26)", tx, ty, (int)pos_x(b), (int)pos_y(b));
+            if (!ok) tx = 958, ty = 8; /* where a real tap opened it (test 312) */
+            env = b->GetEnvironment();
+            if (env) {
+                ui::wutil::PostTouchScreenEvent(env, ui::EV_TOUCH_PRESS, inputdevice::touchscreen::Data::STATE_PRESS, tx, ty, 128, 0);
+                release = 2;
+                xs_log("notifications: touch at %d,%d (issue #26)", tx, ty);
+            }
         }
     }
     int up = notif_list_up();
+    if ((up || ms > 3000) && s_notif_auto == 1) s_notif_auto = 2, sceIoRemove(NOTIF_PENDING); /* the press didn't take SceShell down */
     if (up && !s_notif_seen) {
         s_notif_seen = 1;
         xs_log("notifications: Sony's list open, %u ms after opening", (unsigned)ms);
     } else if (!up && s_notif_seen) {
         notif_close("Sony's list closed");
-    } else if (!up && ms > 2500) {
-        notif_close("Sony's list never opened in 2.5 s");
+    } else if (!up && ms > 3000) {
+        notif_close("Sony's list never opened in 3 s");
     }
 }
 static void download_probe(void) {
@@ -7256,7 +7279,10 @@ static void frame(void *arg) {
     if (vis != s_last_vis) {
         if (!vis && s_settings_dirty) save_settings_now(); /* leaving home: an app may never give it back */
         if (!vis) s_launch_frames = 0;
-        if (!vis && s_notif) s_notif = 0, xs_log("notifications: closed (left home: an overlay, a LiveArea or an app)");
+        if (!vis && s_notif) {
+            s_notif = 0, xs_log("notifications: closed (left home: an overlay, a LiveArea or an app)");
+            if (s_notif_auto == 1) s_notif_auto = 0, sceIoRemove("ux0:data/psp2xmb/notif_press.pending");
+        }
         if (vis) read_button_assign(); /* the setting may have changed */
         /* user (test12: icons slow back from an app): 0.8 s was for icon reads on
          * the UI thread (p16: 442 ms). Reads are on the prefetch thread now and a
