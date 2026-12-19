@@ -258,16 +258,22 @@ static const char *cat_name(int c) { return c >= 0 && c < NCAT_FIXED ? k_cat_nam
  * (centre origin, y up): x' = x/2 - 480, y' = 272 - y * 544/1080. */
 #define PS3_X(x) ((x) * 0.5f - 480.0f)
 #define PS3_Y(y) (272.0f - (y) * (544.0f / 1080.0f))
+/* XMB Settings > Display > Menu size (user: "larger, closer to the PSP"):
+ * everything scales by s_ui about the selected category icon (SEL_X, BAR_Y) */
+static const float k_ui_scale[3] = {1.0f, 1.15f, 1.3f};
+static int s_ui_opt; /* 0 Normal, 1 Large, 2 PSP */
+#define s_ui k_ui_scale[s_ui_opt]
+#define UI_Y(y) (BAR_Y + ((y) - BAR_Y) * s_ui) /* a y about the bar, scaled */
 #define SEL_X PS3_X(566.0f)            /* CAT_X / ITEM_ICON_X */
 #define BAR_Y PS3_Y(300.0f)            /* inactive icon centre: bar at ~28% from the top */
-#define BAR_Y_ACTIVE PS3_Y(290.0f)     /* active icon 10 px higher */
-#define STEP_X (203.0f * 0.5f)         /* CAT_SPACING */
+#define BAR_Y_ACTIVE UI_Y(PS3_Y(290.0f)) /* active icon 10 px higher */
+#define STEP_X (203.0f * 0.5f * s_ui)  /* CAT_SPACING */
 /* label ~15 px under the active icon's edge: the PS3's icon art has more
  * padding than ours, so its 342 sat on top of our icon */
-#define CAT_LABEL_Y (BAR_Y_ACTIVE - 48.0f - 12.0f) /* between the category icon and the selected item's icon */
+#define CAT_LABEL_Y (BAR_Y_ACTIVE - (48.0f + 12.0f) * s_ui) /* between the category icon and the selected item's icon */
 #define CAT_ICON_PX 96.0f              /* our category plane; the selected one gets the 96 px PS3 icon (cat_hd_update) */
-#define CAT_SCALE_ACTIVE (96.0f / CAT_ICON_PX)   /* p31 user: 76 too small, "see less on the screen" */
-#define CAT_SCALE_INACTIVE (66.0f / CAT_ICON_PX) /* was 53 */
+#define CAT_SCALE_ACTIVE (96.0f / CAT_ICON_PX * s_ui)   /* p31 user: 76 too small, "see less on the screen" */
+#define CAT_SCALE_INACTIVE (66.0f / CAT_ICON_PX * s_ui) /* was 53 */
 /* ---------- navigation timing: every constant in one place ----------
  * Key repeat: PS3, measured by the user on RPCS3 (743 intervals): a step on
  * the press, the next 18 frames (300 ms) later, then one per 3 frames (50 ms).
@@ -516,7 +522,7 @@ static void load_theme_icons(void);
 static void cat_hd_update(void);
 static void glow_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
-#define CFG_ROWS 29 /* + Switcher shortcuts (28, issue #23) */ /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
+#define CFG_ROWS 30 /* + Menu size (29) */ /* + Switcher shortcuts (28, issue #23) */ /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
 #define ROM_CONSOLES 34 /* +ScummVM, PICO-8, RPG Maker, Flash (0.3.1) */ /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
 #define EMU_LEN 24 /* "@mednafen_pce_fast" (Emu4Vita++ core) + NUL */
 /* with ROMs shown, one "<console> emulator" row per console follows */
@@ -1304,7 +1310,7 @@ static int cfg_group_rows(int g, short *out) {
     static const signed char rows[NGROUPS - 2][12] = {
         {1, 20, -1},          /* Wave colour, Icons (Wave on/off removed: user, test10, it never worked) */
         {0, 14, 2, 16, -1},   /* Start in, Arrange, Show / Hide, Custom categories */
-        {10, 27, 19, 12, 13, 23, 24, 22, 28, 21, -1}, /* Sort, Scroll animation, Game info line, Battery, Idle dim, X button, Icon style, OLED care, Switcher shortcuts, Debug log */
+        {10, 27, 29, 19, 12, 13, 23, 24, 22, 28, 21, -1}, /* Sort, Scroll animation, Menu size, Game info line, Battery, Idle dim, X button, Icon style, OLED care, Switcher shortcuts, Debug log */
         {9, 11, -1},          /* Sounds, Volume */
         {15, -1}};            /* ROMs, then one emulator row per console */
     int n = 0;
@@ -1883,25 +1889,25 @@ static const char *system_uri(const wchar_t *t) {
 }
 
 #define CAT_GAME 4
-#define ITEM_TEXT_X (SEL_X + (s_icon_card ? 114.0f : 78.0f)) /* item names: the same ~34 px right of the 88 px focus box (cards: of the 160 px card) */
+#define ITEM_TEXT_X (SEL_X + (s_icon_card ? 114.0f : 78.0f) * s_ui) /* item names: the same ~34 px right of the 88 px focus box (cards: of the 160 px card) */
 #define ITEM_W 600.0f
-#define ITEM_SEL_Y PS3_Y(560.0f)        /* focus row: clear of the category label */
+#define ITEM_SEL_Y UI_Y(PS3_Y(560.0f))      /* focus row: clear of the category label */
 /* row pitch at 1080p: the PS3 table's 80 left the 41 px boxes touching on
  * the Vita (user: "bubbles too close together") - 100 gives a ~9 px gap */
 #define ITEM_SPACING 100.0f
-#define ITEM_BELOW1_Y PS3_Y(560.0f + 87.0f + ITEM_SPACING) /* + ITEM_ACTIVE_PAD + ITEM_SPACING */
-#define ITEM_STEP (s_icon_card ? 58.0f : ITEM_SPACING * 544.0f / 1080.0f) /* cards: 45 px tall, 13 px apart */
+#define ITEM_BELOW1_Y UI_Y(PS3_Y(560.0f + 87.0f + ITEM_SPACING)) /* + ITEM_ACTIVE_PAD + ITEM_SPACING */
+#define ITEM_STEP ((s_icon_card ? 58.0f : ITEM_SPACING * 544.0f / 1080.0f) * s_ui) /* cards: 45 px tall, 13 px apart */
 #define CARD_W 80.0f /* LiveArea Start cards: 80x45, 160x90 when selected (PS3 ICON0 at Vita size) */
 #define CARD_H 45.0f
 #define CARD_HI_W 160 /* the selected row's sharp copy: drawn 1:1 (user: 80x45 at 2x was blurry) */
 #define CARD_HI_H 90
-#define ITEM_ABOVE_Y PS3_Y(120.0f)      /* item-above-1, above the bar */
+#define ITEM_ABOVE_Y UI_Y(PS3_Y(120.0f))    /* item-above-1, above the bar */
 #define ITEM_ICON_PX 80.0f
 /* PS3 layout_grid_table: a square box, 194/81 px at 1080p -> 97/41 at 544p.
  * Each icon keeps its own aspect inside the box (the quad is sized, the
  * texture isn't padded). */
-#define ITEM_BOX_FOCUS 88.0f /* user: 97 (the PS3 194 at 1080p) felt too big */
-#define ITEM_BOX_UNFOCUS 38.0f /* user: was 41 */
+#define ITEM_BOX_FOCUS (88.0f * s_ui) /* user: 97 (the PS3 194 at 1080p) felt too big */
+#define ITEM_BOX_UNFOCUS (38.0f * s_ui) /* user: was 41 */
 #define ITEM_TEXT_ACTIVE (34.0f / 30.0f)            /* ITEM_TEXT_ACTIVE_SIZE / ITEM_TEXT_SIZE */
 /* type hierarchy (PS3): titles white, secondary lines (game info, empty
  * list) at 68%, rows away from the focus 55% (layout_items); sub line 14 pt,
@@ -2487,7 +2493,8 @@ static void layout_items(void) {
             static int logged;
             if (e && !logged++) xs_log("empty list message shown");
         }
-        s_empty->SetPos(snapf(ITEM_TEXT_X + ITEM_W / 2 + xo), snapf(ITEM_SEL_Y), 0.0f);
+        s_empty->SetPos(snapf(ITEM_TEXT_X + ITEM_W / 2 * s_ui + xo), snapf(ITEM_SEL_Y), 0.0f);
+        s_empty->SetScale(s_ui, s_ui, 1.0f);
         s_empty->SetColor(1.0f, 1.0f, 1.0f, e ? TXT_SECONDARY : 0.0f); /* secondary text */
     }
     for (int k = 0; k < ITEM_SLOTS; k++) {
@@ -2579,7 +2586,7 @@ static void layout_items(void) {
         float sx = (ar >= 1.0f ? box : box * ar) / ITEM_ICON_PX, sy = (ar >= 1.0f ? box / ar : box) / ITEM_ICON_PX;
         float gx = scale, gy = scale; /* the glow */
         if (s_icon_card) { /* XMB Style: every app row the same 80x45 card on the same 16:9 quad, 2x when selected */
-            float cw = CARD_W + CARD_W * f, ch = cw * (CARD_H / CARD_W);
+            float cw = (CARD_W + CARD_W * f) * s_ui, ch = cw * (CARD_H / CARD_W);
             if (s_row_ar[k] > 1.3f) sx = gx = cw / ITEM_ICON_PX, sy = gy = ch / ITEM_ICON_PX;
             else sx = sy = gx = gy = ch / ITEM_ICON_PX; /* folders, settings rows (rco squares): the card's height, one scale */
         }
@@ -2593,7 +2600,7 @@ static void layout_items(void) {
         else alpha = 0.35f;
         if (pos != s_item) alpha *= 1.0f - DIM_FADE * s_dim;
         if (t) {
-            float ts = 1.0f + (ITEM_TEXT_ACTIVE - 1.0f) * f;
+            float ts = (1.0f + (ITEM_TEXT_ACTIVE - 1.0f) * f) * s_ui;
             /* scaling is about the widget's centre: keep the left edge put */
             t->SetPos(snapf(ITEM_TEXT_X + ITEM_W / 2 * ts + xo), snapf(y), 0.0f);
             t->SetScale(ts, ts, 1.0f);
@@ -2627,7 +2634,8 @@ static void layout_items(void) {
                 if (sub_entry == -2) xs_log("sub line: on");
                 sub_entry = i, sub_gen = s_lists_gen;
             }
-            s_sub->SetPos(snapf(ITEM_TEXT_X + ITEM_W / 2 + xo), snapf(y - 26.0f), 0.0f);
+            s_sub->SetPos(snapf(ITEM_TEXT_X + ITEM_W / 2 * s_ui + xo), snapf(y - 26.0f * s_ui), 0.0f);
+            s_sub->SetScale(s_ui, s_ui, 1.0f);
             s_sub->SetColor(1.0f, 1.0f, 1.0f, TXT_SECONDARY * f * f); /* secondary: quieter than the title */
             sub_set = 1;
         }
@@ -3230,7 +3238,7 @@ static void layout_bar(void) {
      * their icons (the art sits right of centre: Game +1.5 px, Utilities +3) */
     static const signed char k_label_dx[NCAT_FIXED] = {0, 0, 0, 0, 2, 2, 3, 2};
     float ldx = s_selected >= 0 && s_selected < NCAT_FIXED ? (float)k_label_dx[s_selected] : 0.0f;
-    if (s_label) s_label->SetPos(snapf(SEL_X + ldx), snapf(CAT_LABEL_Y), 0.0f), s_label->SetColor(1.0f, 1.0f, 1.0f, 1.0f - fa);
+    if (s_label) s_label->SetPos(snapf(SEL_X + ldx), snapf(CAT_LABEL_Y), 0.0f), s_label->SetScale(s_ui, s_ui, 1.0f), s_label->SetColor(1.0f, 1.0f, 1.0f, 1.0f - fa);
     static int ldx_logged;
     if (ldx > 0.0f && !ldx_logged++) xs_log("category label: %s nudged %d px right", cat_name(s_selected), (int)ldx);
     /* breadcrumb (user): the folder icon keeps the focused row's size and
@@ -3633,6 +3641,7 @@ static void save_settings_now(void) {
     n += sceClibSnprintf(b + n, sizeof b - n, "sort %d\nvolume %d\nbattery %d\nidle %d\n", s_sort, s_vol_level, s_bat_on, s_idle_opt);
     n += sceClibSnprintf(b + n, sizeof b - n, "roms %d\n", s_roms_on);
     if (s_anim_opt) n += sceClibSnprintf(b + n, sizeof b - n, "anim %d\n", s_anim_opt);
+    if (s_ui_opt) n += sceClibSnprintf(b + n, sizeof b - n, "uisize %d\n", s_ui_opt);
     if (s_select_act) n += sceClibSnprintf(b + n, sizeof b - n, "select %s\n", s_select_act);
     for (int c = 0; c < ROM_CONSOLES; c++)
         if (n = settings_room(fd, b, n, &total), s_emu[c][0]) n += sceClibSnprintf(b + n, sizeof b - n, "emu %d %s\n", c, s_emu[c]);
@@ -3662,6 +3671,7 @@ static void load_settings(void) {
         if (sceClibStrncmp(l, "sort ", 5) == 0) s_sort = l[5] >= '0' && l[5] <= '2' ? l[5] - '0' : 0;
         if (sceClibStrncmp(l, "volume ", 7) == 0 && l[7] >= '0' && l[7] <= '2') s_vol_level = l[7] - '0';
         if (sceClibStrncmp(l, "anim ", 5) == 0 && l[5] >= '0' && l[5] <= '2') s_anim_opt = l[5] - '0';
+        if (sceClibStrncmp(l, "uisize ", 7) == 0 && l[7] >= '0' && l[7] <= '2') s_ui_opt = l[7] - '0';
         if (sceClibStrncmp(l, "battery ", 8) == 0) s_bat_on = l[8] != '0';
         if (sceClibStrncmp(l, "idle ", 5) == 0 && l[5] >= '0' && l[5] <= '4') s_idle_opt = l[5] - '0';
         if (sceClibStrncmp(l, "roms ", 5) == 0) s_roms_on = l[5] == '1';
@@ -3926,6 +3936,10 @@ static void cfg_line(int r, wchar_t *line) {
     } else if (r == 10) {
         w_copy(line, 64, L"Sort:  ");
         w_cat_ascii(line, 64, s_sort == 2 ? "Manual" : s_sort ? "A-Z" : "Recently played");
+    } else if (r == 29) {
+        static const char *const v[3] = {"Normal", "Large", "PSP"};
+        w_copy(line, 64, L"Menu size:  ");
+        w_cat_ascii(line, 64, v[s_ui_opt]);
     } else if (r == 27) {
         static const char *const v[3] = {"Normal", "Quick", "Instant"};
         w_copy(line, 64, L"Scroll animation:  ");
@@ -4576,7 +4590,7 @@ static void wave_preview(void) {
  * categories and the apps in them, folders, hidden apps (user content). */
 static void reset_all_settings(void) {
     int roms = s_roms_on;
-    s_start_cat = -1, s_sort = 0, s_vol_level = 2, s_anim_opt = 0, s_bat_on = 1, s_idle_opt = 1, s_roms_on = 0, s_sfx_on = 1;
+    s_start_cat = -1, s_sort = 0, s_vol_level = 2, s_anim_opt = 0, s_ui_opt = 0, s_bat_on = 1, s_idle_opt = 1, s_roms_on = 0, s_sfx_on = 1;
     s_sub_off = 0, s_wave_preset = 1, s_log_verbose = 0, s_oled = 0, s_la_skip = 0, s_store_row = 0;
     if (!s_icon_card) s_icon_card = 1, icons_restyle();
     if (s_icon_set) s_icon_set = 0, s_icon_restart = 1;
@@ -4702,6 +4716,11 @@ static void cfg_activate(int r) {
         save_settings();
         build_lists(); /* not lists_changed: that would close the Settings list we're in */
         xs_log("settings: sort %s", s_sort == 2 ? "manual" : s_sort ? "a-z" : "recent");
+    } else if (r == 29) {
+        s_ui_opt = (s_ui_opt + 1) % 3;
+        save_settings();
+        s_layout_gen++; /* bar and rows re-placed at the new size */
+        xs_log("settings: menu size x%d%%", (int)(s_ui * 100.0f + 0.5f));
     } else if (r == 27) {
         s_anim_opt = (s_anim_opt + 1) % 3;
         save_settings();
@@ -5651,7 +5670,7 @@ static void touch_input(void) {
         folder_close();
         return;
     }
-    if (y > bar_y - 45.0f && y < bar_y + 45.0f) { /* the category bar */
+    if (y > bar_y - 45.0f * s_ui && y < bar_y + 45.0f * s_ui) { /* the category bar */
         if (s_open_folder) {
             folder_close();
             return;
