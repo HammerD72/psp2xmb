@@ -3250,9 +3250,15 @@ static void layout_bar(void) {
      * slides from its row (SEL_X) to screen x 158, on the opened list's
      * focus line, so it lines up with the first item; no "<" */
     {
-        float cx = SEL_X + (158.0f - 480.0f - SEL_X) * fa, cs = ITEM_BOX_FOCUS / 64.0f;
-        static int logged;
-        if (fa >= 1.0f && !logged++) xs_log("folder crumb: %d px at x %d, no chevron", (int)ITEM_BOX_FOCUS, (int)cx);
+        /* issue #31: the gap to the list was a fixed 125 px; at Large/PSP the
+         * selected card (160 px x size) reached over the icon. Now half the
+         * selected row + half the icon + 12 px, never less than the old 125 */
+        float row_half = s_icon_card ? CARD_W * s_ui : ITEM_BOX_FOCUS / 2.0f;
+        float gap = row_half + ITEM_BOX_FOCUS / 2.0f + 12.0f * s_ui;
+        if (gap < 125.0f) gap = 125.0f;
+        float cx = SEL_X + (-gap) * fa, cs = ITEM_BOX_FOCUS / 64.0f;
+        static int logged = -1;
+        if (fa >= 1.0f && logged != s_ui_opt * 2 + s_icon_card) logged = s_ui_opt * 2 + s_icon_card, xs_log("folder crumb: %d px at screen x %d, %d px left of the list (issue #31)", (int)ITEM_BOX_FOCUS, (int)(cx + 480.0f), (int)gap);
         if (s_crumb_cfg && fa < 0.01f && s_crumb_icon && s_folder_tex && s_folder_tex->get()) s_crumb_icon->SetTexture(*folder_tex()), s_crumb_cfg = 0;
         if (s_crumb_icon) s_crumb_icon->SetPos(cx, ITEM_SEL_Y, 0.0f), s_crumb_icon->SetScale(cs, cs, 1.0f), s_crumb_icon->SetColor(1.0f, 1.0f, 1.0f, 0.92f * fa);
         if (s_crumb) s_crumb->SetPos(cx, ITEM_SEL_Y - ITEM_BOX_FOCUS / 2 - 12.0f, 0.0f), s_crumb->SetColor(1.0f, 1.0f, 1.0f, fa);
