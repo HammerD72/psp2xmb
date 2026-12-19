@@ -74,7 +74,7 @@ static volatile int s_log_len, s_log_lock, s_log_dropped;
 static int s_log_verbose;
 static int log_important(const char *l) {
     static const char *const k[] = {"fail", "error", "crash", "cannot", "missing", "not loaded", "disabled",
-                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "console icons:", "storage:", "system info:", "keyboard:"};
+                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "console icons:", "storage:", "system info:", "keyboard:", "notif", "issue #"};
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
         if (sceClibStrstr(l, k[i])) return 1;
     return 0;
@@ -496,11 +496,14 @@ static int s_lists_gen;        /* bumped whenever the lists are rebuilt */
 static int s_carry = -1;       /* Square = Move: entry being carried (app index or ENTRY_FOLDER), -1 none */
 static int s_carry_cat;        /* its category when picked up */
 /* ---------- custom folders ----------
- * Folder k (slot 0..15) has id k+1; id 0 = in no folder. Kept in state.txt
- * by title ID, so they survive reboots and reinstalls. 784 bytes resident.
+ * Folder k (slot 0..47) has id k+1; id 0 = in no folder. Kept in state.txt
+ * by title ID, so they survive reboots and reinstalls. ~1.6 KB resident.
+ * Issue #30: 16 (console folders included) left 14 for the user; 48 now.
+ * Ids must stay below 63: FOLDER_CFG and ENTRY_FOLDER sit under ENTRY_CFG(0).
  * s_folder_id is indexed like s_apps: anything that rebuilds s_apps must
  * call load_state() again (it reads the assignments by title ID). */
-#define MAX_FOLDERS 16
+#define MAX_FOLDERS 48
+static_assert(MAX_FOLDERS + 1 < 64, "folder ids (and FOLDER_CFG) must stay under ENTRY_CFG(0)");
 #define FOLDER_NAME 32
 static uint8_t *s_folder_id; /* s_app_cap entries, with s_apps */
 static uint8_t s_folder_cat[MAX_FOLDERS];
@@ -2508,7 +2511,12 @@ static void layout_items(void) {
         /* H9 ring slots (user): slot k always holds the entry at a position
          * == k (mod 9), so a scroll step re-binds one row (title, icon),
          * not all nine */
-        int base = s_item - ITEMS_ABOVE;
+        /* issue #33: scrolling down, the row above the bar lost its slot on the
+         * press and vanished; while the list is still moving down it keeps
+         * one more slot above (the 9th below is off-screen anyway) */
+        int base = s_item - ITEMS_ABOVE - (s_item_scroll < (float)s_item - 0.01f ? 1 : 0);
+        static int above_logged;
+        if (base < s_item - ITEMS_ABOVE && !above_logged++) xs_log("scroll: moving down, the row leaving the top keeps its slot and fades out (issue #33)");
         int pos = base + ((k - base) % ITEM_SLOTS + ITEM_SLOTS) % ITEM_SLOTS;
         int i = show ? cur_entry(pos) : -1;
         int valid = i >= 0;
@@ -2598,7 +2606,8 @@ static void layout_items(void) {
         /* PS3 (user's screenshot): focus 1, the rows below an even ~55% grey,
          * fading after the third; above the bar 0.45 */
         float alpha;
-        if (r < 0.0f) alpha = 0.45f + 0.55f * f;
+        if (r < -1.0f) alpha = 0.45f * (r > -2.0f ? 2.0f + r : 0.0f); /* #33: fades out leaving the top, in coming back */
+        else if (r < 0.0f) alpha = 0.45f + 0.55f * f;
         else if (d <= 1.0f) alpha = 0.55f + 0.45f * f;
         else if (d <= 3.0f) alpha = 0.55f;
         else if (d <= 4.0f) alpha = 0.55f - 0.2f * (d - 3.0f);
@@ -3006,7 +3015,7 @@ static void folders_changed(void) {
     s_state_t = now_us();
 }
 
-/* new folder in category cat; its id, or 0 when all 16 are in use */
+/* new folder in category cat; its id, or 0 when all MAX_FOLDERS are in use */
 static int folder_create(int cat, const char *name) {
     if (cat < 0 || cat >= NCAT) return 0;
     for (int k = 0; k < MAX_FOLDERS; k++)
@@ -3020,8 +3029,12 @@ static int folder_create(int cat, const char *name) {
             }
             s_folder_cat[k] = (uint8_t)cat;
             folders_changed();
+            int used = 0;
+            for (int j = 0; j < MAX_FOLDERS; j++) used += s_folder_name[j][0] != 0;
+            xs_log("folders: created %d, %d of %d in use (issue #30: was 16)", k + 1, used, MAX_FOLDERS);
             return k + 1;
         }
+    xs_log("folders: all %d in use, none created", MAX_FOLDERS);
     return 0;
 }
 
@@ -3250,9 +3263,15 @@ static void layout_bar(void) {
      * slides from its row (SEL_X) to screen x 158, on the opened list's
      * focus line, so it lines up with the first item; no "<" */
     {
-        float cx = SEL_X + (158.0f - 480.0f - SEL_X) * fa, cs = ITEM_BOX_FOCUS / 64.0f;
-        static int logged;
-        if (fa >= 1.0f && !logged++) xs_log("folder crumb: %d px at x %d, no chevron", (int)ITEM_BOX_FOCUS, (int)cx);
+        /* issue #31: the gap to the list was a fixed 125 px; at Large/PSP the
+         * selected card (160 px x size) reached over the icon. Now half the
+         * selected row + half the icon + 12 px, never less than the old 125 */
+        float row_half = s_icon_card ? CARD_W * s_ui : ITEM_BOX_FOCUS / 2.0f;
+        float gap = row_half + ITEM_BOX_FOCUS / 2.0f + 12.0f * s_ui;
+        if (gap < 125.0f) gap = 125.0f;
+        float cx = SEL_X + (-gap) * fa, cs = ITEM_BOX_FOCUS / 64.0f;
+        static int logged = -1;
+        if (fa >= 1.0f && logged != s_ui_opt * 2 + s_icon_card) logged = s_ui_opt * 2 + s_icon_card, xs_log("folder crumb: %d px at screen x %d, %d px left of the list (issue #31)", (int)ITEM_BOX_FOCUS, (int)(cx + 480.0f), (int)gap);
         if (s_crumb_cfg && fa < 0.01f && s_crumb_icon && s_folder_tex && s_folder_tex->get()) s_crumb_icon->SetTexture(*folder_tex()), s_crumb_cfg = 0;
         if (s_crumb_icon) s_crumb_icon->SetPos(cx, ITEM_SEL_Y, 0.0f), s_crumb_icon->SetScale(cs, cs, 1.0f), s_crumb_icon->SetColor(1.0f, 1.0f, 1.0f, 0.92f * fa);
         if (s_crumb) s_crumb->SetPos(cx, ITEM_SEL_Y - ITEM_BOX_FOCUS / 2 - 12.0f, 0.0f), s_crumb->SetColor(1.0f, 1.0f, 1.0f, fa);
@@ -4627,7 +4646,7 @@ static void reset_all_settings(void) {
     xs_log("settings: reset to defaults (custom categories, folders, hidden apps kept)");
 }
 
-static void notif_open(const char *why, int taps);
+static void notif_open(const char *why, int auto_tap);
 /* Sort: Manual starts from the order on screen (each list numbered as it is
  * now), unless order.txt already has one */
 static void seed_order(void) {
@@ -4660,7 +4679,7 @@ static void sort_set(int v) {
 /* X on an in-place XMB Settings row */
 static void cfg_activate(int r) {
     if (r == 25) { /* Notifications & Downloads: Sony's status bar back, its panel a tap away; O returns */
-        notif_open("XMB Settings > Notifications & Downloads", 2); /* tap 1 opens Sony's panel, tap 2 closes it */
+        notif_open("XMB Settings > Notifications & Downloads", 1); /* issue #26: the XMB taps Sony's bubble itself */
         return;
     }
     if (r == 26) { /* About: nothing to change, the row and its sub line say it all */
@@ -5589,16 +5608,28 @@ static int s_strip_snap;
  * can be used. The same tap reaches the bar: its taps stay on under the XMB,
  * only its focus is off. O brings the XMB back. */
 static int s_notif;
-static int s_notif_taps, s_notif_was_on; /* issue #17: clock-area taps left until the one that closes Sony's panel brings the XMB back */
-static void notif_open(const char *why, int taps) {
+/* issue #26 (probe, test 311): Sony's list lives in the status bar, no page
+ * of its own. Open, plane 5BA2D706 holds a second child, 4607A687 (the list,
+ * 960x544); closed (any way: its bubble, a tap outside, a pick) it's gone.
+ * The XMB comes back when the list goes, not on counted taps. */
+static int s_notif_auto, s_notif_seen; /* tap the bubble ourselves (XMB Settings row); the list was seen open */
+static uint64_t s_notif_t0;           /* when notifications opened */
+static void notif_open(const char *why, int auto_tap) {
     if (s_notif) return;
-    s_notif = 1, s_notif_taps = taps, s_notif_was_on = 1;
+    s_notif = 1, s_notif_auto = auto_tap, s_notif_seen = 0, s_notif_t0 = now_us();
+    SceIoStat st;
+    if (auto_tap && sceIoGetstat("ux0:data/psp2xmb/notif_press.pending", &st) >= 0) { /* the last press never finished: SceShell went down */
+        write_file("ux0:data/psp2xmb/notif_press.off", "1", 1);
+        sceIoRemove("ux0:data/psp2xmb/notif_press.pending");
+        xs_log("notifications: the last bubble press crashed, it is off now; a posted touch only (issue #26)");
+    }
     if (s_page) s_page->Hide();
     xs_log("notifications: %s: XMB hidden, status bar shown with its taps, O returns", why);
 }
 static void notif_close(const char *why) {
     if (!s_notif) return;
     s_notif = 0;
+    if (s_notif_auto == 1) s_notif_auto = 0, sceIoRemove("ux0:data/psp2xmb/notif_press.pending"); /* closed normally: the press didn't crash */
     if (s_page) s_page->Show();
     xs_log("notifications: closed (%s), XMB back", why);
 }
@@ -5621,7 +5652,7 @@ static void touch_input(void) {
             down = 2;
             static int logged_tap;
             if (!logged_tap) logged_tap = 1, xs_log("notifications: tap at %d,%d in the clock area (x >= 640, y < 88)", x, y);
-            notif_open("tap on the clock / top-right corner", 1); /* this tap opened Sony's panel too */
+            notif_open("tap on the clock / top-right corner", 0); /* this tap opened Sony's list too */
             return;
         }
         if (y < 32) { /* the status bar's edge: not ours */
@@ -6000,15 +6031,7 @@ static void handle_input(void) {
     if (s_launch_frames) return;
     if (s_notif) { /* notifications: the buttons are SceShell's, O brings the XMB back */
         if (pressed & s_btn_back) notif_close("O");
-        /* issue #17: the tap that closes Sony's panel (on the clock / its
-         * circle, as the one that opened it) brings the XMB back too; a finger
-         * still down from the opening tap doesn't count */
-        SceTouchData td;
-        sce_paf_memset(&td, 0, sizeof td);
-        int on = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &td, 1) >= 0 && td.reportNum > 0;
-        if (on && !s_notif_was_on && td.report[0].x / 2 >= 640 && td.report[0].y / 2 < 88 && --s_notif_taps <= 0)
-            notif_close("tap on the clock again");
-        s_notif_was_on = on;
+        /* closing the list (its bubble, a tap outside it): notif_tick sees it go */
         return;
     }
     /* the stick, once per frame; its new direction counts as a press */
@@ -6220,6 +6243,83 @@ static void sb_dump_full(ui::Widget *w, int depth, int *lines) {
            sz ? (int)sz[1] : -1, n, w->IsVisible() ? "" : " (hidden)");
     (*lines)++;
     for (int i = 0; i < n; i++) sb_dump_full(w->GetChild(i), depth + 1, lines);
+}
+/* issue #26: Sony's notification list, read from the status bar (test 311
+ * probe). notif_tick runs every frame while notifications are up:
+ * - the XMB Settings row taps Sony's bubble (button 718CB7FF) itself, as a
+ *   finger: paf touch press, release 2 frames later (as the LiveArea gate)
+ * - the list open = plane 5BA2D706 holds 4607A687; once seen, its going
+ *   (bubble, a tap outside, O) brings the XMB back
+ * - not open 2.5 s after opening (a tap that missed): the XMB comes back */
+static float pos_x(ui::Widget *w);
+static float pos_y(ui::Widget *w);
+#define NOTIF_HOLDER 0x5BA2D706u
+#define NOTIF_LIST 0x4607A687u
+#define NOTIF_BUBBLE 0x718CB7FFu
+#define NOTIF_PENDING "ux0:data/psp2xmb/notif_press.pending"
+#define NOTIF_OFF "ux0:data/psp2xmb/notif_press.off"
+static int notif_list_up(void) {
+    ui::Widget *h = s_statusbar ? find_hash(s_statusbar, NOTIF_HOLDER, 0) : NULL;
+    if (!h) return 0;
+    for (int i = 0; i < h->GetChildrenNum(); i++)
+        if (h->GetChild(i)->GetName().GetIDHash() == NOTIF_LIST) return 1;
+    return 0;
+}
+static void notif_tick(void) {
+    static int frames, release;
+    static ui::Environment *env;
+    static int tx, ty;
+    if (release && --release == 0 && env) {
+        ui::wutil::PostTouchScreenEvent(env, ui::EV_TOUCH_RELEASE, inputdevice::touchscreen::Data::STATE_RELEASE, tx, ty, 0, 0);
+        xs_log("notifications: bubble tap released");
+    }
+    if (!s_notif) {
+        frames = 0;
+        return;
+    }
+    frames++;
+    uint64_t ms = (now_us() - s_notif_t0) / 1000;
+    /* 6 frames in (the bar shown, taking taps): the bubble pressed through
+     * paf's own button call (test 312: a posted touch at 920,45 did nothing);
+     * guarded like the LiveArea X gate: a press that took SceShell down
+     * leaves NOTIF_PENDING, the next boot turns the press off (NOTIF_OFF).
+     * 24 frames later, no list yet: a posted touch on the bubble as well. */
+    if (s_notif_auto && (frames == 6 || frames == 30) && !s_notif_seen) {
+        ui::Widget *b = s_statusbar ? find_hash(s_statusbar, NOTIF_BUBBLE, 0) : NULL;
+        SceIoStat st;
+        if (!b) {
+            xs_log("notifications: Sony's bubble not found (issue #26): tap it yourself");
+            s_notif_auto = 0;
+        } else if (frames == 6 && sceIoGetstat(NOTIF_OFF, &st) < 0) {
+            write_file(NOTIF_PENDING, "1", 1);
+            const char *ty = b->GetTypeName();
+            int r = ((ui::ButtonBase *)b)->DoButtonEvent(ui::ButtonBase::CB_BTN_DECIDE);
+            xs_log("notifications: Sony's bubble (%s) pressed: 0x%08X (issue #26)", ty ? ty : "?", r);
+        } else if (frames == 30) {
+            float x = 0.0f, y = 0.0f;
+            for (ui::Widget *w = b; w; w = w->GetParent()) x += pos_x(w), y += pos_y(w);
+            tx = 480 + (int)x, ty = 272 - (int)y;
+            int ok = tx >= 700 && tx <= 959 && ty >= 0 && ty <= 120;
+            xs_log("notifications: no list after the press, posting a touch (bubble sums to %d,%d, own %d,%d) (issue #26)", tx, ty, (int)pos_x(b), (int)pos_y(b));
+            if (!ok) tx = 958, ty = 8; /* where a real tap opened it (test 312) */
+            env = b->GetEnvironment();
+            if (env) {
+                ui::wutil::PostTouchScreenEvent(env, ui::EV_TOUCH_PRESS, inputdevice::touchscreen::Data::STATE_PRESS, tx, ty, 128, 0);
+                release = 2;
+                xs_log("notifications: touch at %d,%d (issue #26)", tx, ty);
+            }
+        }
+    }
+    int up = notif_list_up();
+    if ((up || ms > 3000) && s_notif_auto == 1) s_notif_auto = 2, sceIoRemove(NOTIF_PENDING); /* the press didn't take SceShell down */
+    if (up && !s_notif_seen) {
+        s_notif_seen = 1;
+        xs_log("notifications: Sony's list open, %u ms after opening", (unsigned)ms);
+    } else if (!up && s_notif_seen) {
+        notif_close("Sony's list closed");
+    } else if (!up && ms > 3000) {
+        notif_close("Sony's list never opened in 3 s");
+    }
 }
 static void download_probe(void) {
     static uint64_t next;
@@ -7179,7 +7279,10 @@ static void frame(void *arg) {
     if (vis != s_last_vis) {
         if (!vis && s_settings_dirty) save_settings_now(); /* leaving home: an app may never give it back */
         if (!vis) s_launch_frames = 0;
-        if (!vis && s_notif) s_notif = 0, xs_log("notifications: closed (left home: an overlay, a LiveArea or an app)");
+        if (!vis && s_notif) {
+            s_notif = 0, xs_log("notifications: closed (left home: an overlay, a LiveArea or an app)");
+            if (s_notif_auto == 1) s_notif_auto = 0, sceIoRemove("ux0:data/psp2xmb/notif_press.pending");
+        }
         if (vis) read_button_assign(); /* the setting may have changed */
         /* user (test12: icons slow back from an app): 0.8 s was for icon reads on
          * the UI thread (p16: 442 ms). Reads are on the prefetch thread now and a
@@ -7312,6 +7415,7 @@ static void frame(void *arg) {
         sb_dump(s_statusbar, 0, &lines);
     }
     download_probe();
+    notif_tick();
     /* debounced state.txt write: XMB in front and ~1.5 s without a move */
     if (s_state_dirty && s_xmb_front && now_us() - s_state_t > STATE_FLUSH_US) save_state();
     if (s_settings_dirty && now_us() - s_settings_t > STATE_FLUSH_US) save_settings_now();

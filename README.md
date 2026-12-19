@@ -59,7 +59,7 @@ psp2xmb is a taiHEN plugin that turns the LiveArea home screen into a PS3-style 
 - Everything in `ux0:app`, plus Sony's system apps from `vs0:app`.
 - **Sort**: Recently played, A-Z or Manual. Change it in XMB Settings, or straight from the Triangle menu on any item.
 - **Move** (Square, or Triangle > **Move to...**): pick up an app or folder. Left/Right carries it to another category; Up/Down puts it where you want. Sort: Manual keeps that order.
-- **Folders** (up to 16): Triangle > **Move to Folder...** creates one or adds to one. Rename, delete or sort them from their own Triangle menu.
+- **Folders** (up to 48): Triangle > **Move to Folder...** creates one or adds to one. Rename, delete or sort them from their own Triangle menu.
 - **Hide**: hidden apps come back from XMB Settings > Hidden apps.
 - **Rename**: put `TITLEID=Name` lines in `ux0:data/psp2xmb/names.txt` (for example `PSPEMU007=Policenauts`).
 - **Delete**: the app and its data, after pressing it a second time to confirm.
@@ -108,7 +108,7 @@ Everything is in **Settings → XMB Settings**, in PS3-style submenus:
 | **Select button** | Off or Arrange categories |
 | **Hidden apps** | bring hidden apps back |
 | **ROMs & Emulators** | ROMs on/off, and the emulator for each console |
-| **Notifications & Downloads** | Sony's notification panel |
+| **Notifications & Downloads** | opens Sony's notification list; the XMB comes back when the list closes |
 | **Storage** | every drive (ux0, ur0, imc0, uma0, ...) with free space and total size |
 | **System Information** | battery %, time left, battery health and charge cycles, battery temperature, CPU / bus / GPU clocks |
 | **About psp2xmb** | the installed version and the GitHub link |
@@ -220,7 +220,7 @@ Without one, RetroArch's own XMB icon is used when RetroArch's assets are instal
 | Square | Move the selected app or folder |
 | Select | Arrange categories (when turned on) |
 | PS | SceShell's app switcher, as usual |
-| Tap the clock | Sony's notifications; tap again to close them |
+| Tap the clock | Sony's notifications; the XMB comes back when the list closes (or press O) |
 
 ---
 
