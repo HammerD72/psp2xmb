@@ -496,11 +496,14 @@ static int s_lists_gen;        /* bumped whenever the lists are rebuilt */
 static int s_carry = -1;       /* Square = Move: entry being carried (app index or ENTRY_FOLDER), -1 none */
 static int s_carry_cat;        /* its category when picked up */
 /* ---------- custom folders ----------
- * Folder k (slot 0..15) has id k+1; id 0 = in no folder. Kept in state.txt
- * by title ID, so they survive reboots and reinstalls. 784 bytes resident.
+ * Folder k (slot 0..47) has id k+1; id 0 = in no folder. Kept in state.txt
+ * by title ID, so they survive reboots and reinstalls. ~1.6 KB resident.
+ * Issue #30: 16 (console folders included) left 14 for the user; 48 now.
+ * Ids must stay below 63: FOLDER_CFG and ENTRY_FOLDER sit under ENTRY_CFG(0).
  * s_folder_id is indexed like s_apps: anything that rebuilds s_apps must
  * call load_state() again (it reads the assignments by title ID). */
-#define MAX_FOLDERS 16
+#define MAX_FOLDERS 48
+static_assert(MAX_FOLDERS + 1 < 64, "folder ids (and FOLDER_CFG) must stay under ENTRY_CFG(0)");
 #define FOLDER_NAME 32
 static uint8_t *s_folder_id; /* s_app_cap entries, with s_apps */
 static uint8_t s_folder_cat[MAX_FOLDERS];
@@ -3012,7 +3015,7 @@ static void folders_changed(void) {
     s_state_t = now_us();
 }
 
-/* new folder in category cat; its id, or 0 when all 16 are in use */
+/* new folder in category cat; its id, or 0 when all MAX_FOLDERS are in use */
 static int folder_create(int cat, const char *name) {
     if (cat < 0 || cat >= NCAT) return 0;
     for (int k = 0; k < MAX_FOLDERS; k++)
@@ -3026,8 +3029,12 @@ static int folder_create(int cat, const char *name) {
             }
             s_folder_cat[k] = (uint8_t)cat;
             folders_changed();
+            int used = 0;
+            for (int j = 0; j < MAX_FOLDERS; j++) used += s_folder_name[j][0] != 0;
+            xs_log("folders: created %d, %d of %d in use (issue #30: was 16)", k + 1, used, MAX_FOLDERS);
             return k + 1;
         }
+    xs_log("folders: all %d in use, none created", MAX_FOLDERS);
     return 0;
 }
 
