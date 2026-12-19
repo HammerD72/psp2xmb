@@ -260,7 +260,7 @@ static const char *cat_name(int c) { return c >= 0 && c < NCAT_FIXED ? k_cat_nam
 #define PS3_Y(y) (272.0f - (y) * (544.0f / 1080.0f))
 /* XMB Settings > Display > Menu size (user: "larger, closer to the PSP"):
  * everything scales by s_ui about the selected category icon (SEL_X, BAR_Y) */
-static const float k_ui_scale[3] = {1.0f, 1.15f, 1.3f};
+static const float k_ui_scale[3] = {1.0f, 1.15f, 1.25f}; /* user: PSP 1.25 (was 1.3) */
 static int s_ui_opt; /* 0 Normal, 1 Large, 2 PSP */
 #define s_ui k_ui_scale[s_ui_opt]
 #define UI_Y(y) (BAR_Y + ((y) - BAR_Y) * s_ui) /* a y about the bar, scaled */
@@ -3327,20 +3327,29 @@ static void clock_place(int minute_of_day) {
     static int placed = -1000; /* nothing placed yet (-2 matched "no drift, % shown": the % stayed mid-screen) */
     int i = s_oled ? minute_of_day & 7 : -1;
     int chg = s_bat_room && s_bat_chg && s_bat_bolt;
-    int key = (((i + 1) * 2 + s_bat_room) * 2 + chg) * 4 + (s_bat_digits & 3);
+    int key = ((((i + 1) * 2 + s_bat_room) * 2 + chg) * 4 + (s_bat_digits & 3)) * 4 + s_ui_opt;
     if (key == placed) return;
     if (s_oled && placed < 0) xs_log("oled: clock drift on, step %d", i);
     if (placed == -1000) xs_log("clock: placed, battery %% at x %d (bolt: faint shadow)", (int)(944.0f - (float)BAT_ROOM + 6.0f));
     placed = key;
     float dx = i >= 0 ? (float)k_drift[i][0] : 0.0f, dy = i >= 0 ? (float)k_drift[i][1] : 0.0f;
     float room = s_bat_room ? (float)BAT_ROOM : 0.0f;
-    if (s_clock) s_clock->SetPos(944.0f - 140.0f - 480.0f - room + dx, 272.0f - 52.0f + dy, 0.0f);
-    if (s_battery) s_battery->SetPos(944.0f - (float)BAT_ROOM + 6.0f + 30.0f - 480.0f + dx, 272.0f - 52.0f + dy, 0.0f);
+    /* Menu size (user): the clock band grows with the XMB, about its right
+     * end (screen x 944, the text line), so it stays in the corner */
+    const float ax = 944.0f - 480.0f, ay = 272.0f - 52.0f, k = s_ui;
+#define CLK_X(x) (ax + ((x) - ax) * k)
+#define CLK_Y(y) (ay + ((y) - ay) * k)
+    if (s_clock) s_clock->SetPos(CLK_X(944.0f - 140.0f - 480.0f - room) + dx, CLK_Y(272.0f - 52.0f) + dy, 0.0f), s_clock->SetScale(k, k, 1.0f);
+    if (s_battery) s_battery->SetPos(CLK_X(944.0f - (float)BAT_ROOM + 6.0f + 30.0f - 480.0f) + dx, CLK_Y(272.0f - 52.0f) + dy, 0.0f), s_battery->SetScale(k, k, 1.0f);
     /* bolt: 10 px wide, 4 px after the %'s ink (16 pt: digits 10.5 px each,
      * "%" 14.8 px of ink), raised 3 px to sit on the "%"'s middle */
     float tw = (float)s_bat_digits * 10.5f + 14.8f;
-    if (s_bat_bolt) s_bat_bolt->SetPos(944.0f - (float)BAT_ROOM + 6.0f + tw + 4.0f + 5.0f - 480.0f + dx, 272.0f - 52.0f + 2.0f + dy, 0.0f); /* user: 1 px lower than the +3 */
-    if (s_clock_line) s_clock_line->SetPos(944.0f - 110.0f - 480.0f + dx, 272.0f - 66.0f + dy, 0.0f);
+    if (s_bat_bolt) s_bat_bolt->SetPos(CLK_X(944.0f - (float)BAT_ROOM + 6.0f + tw + 4.0f + 5.0f - 480.0f) + dx, CLK_Y(272.0f - 52.0f + 2.0f) + dy, 0.0f), s_bat_bolt->SetScale(1.1f * k, 1.1f * k, 1.0f); /* user: 1 px lower than the +3; 10% larger */
+    if (s_clock_line) s_clock_line->SetPos(CLK_X(944.0f - 110.0f - 480.0f) + dx, CLK_Y(272.0f - 66.0f) + dy, 0.0f), s_clock_line->SetScale(k, k, 1.0f);
+#undef CLK_X
+#undef CLK_Y
+    static int size_logged = -1;
+    if (s_ui_opt != size_logged) size_logged = s_ui_opt, xs_log("clock: band at menu size x%d%%, right end kept at x 944", (int)(k * 100.0f + 0.5f));
 }
 static void update_clock(void) {
     static uint64_t next;
@@ -4724,7 +4733,7 @@ static void cfg_activate(int r) {
     } else if (r == 29) {
         s_ui_opt = (s_ui_opt + 1) % 3;
         save_settings();
-        s_layout_gen++; /* bar and rows re-placed at the new size */
+        s_layout_gen++, s_clock_force = 1; /* bar, rows and clock re-placed at the new size */
         xs_log("settings: menu size x%d%%", (int)(s_ui * 100.0f + 0.5f));
     } else if (r == 27) {
         s_anim_opt = (s_anim_opt + 1) % 3;
