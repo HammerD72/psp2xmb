@@ -1723,6 +1723,11 @@ static void scan_apps(void) {
         scan_dir("ux0:app", 0, sfo, room);
         if (s_app_count >= room) xs_log("apps: ux0:app stopped at %d of %d folders, room kept for vs0:app", s_app_count, s_ux0_dirs);
         scan_dir("vs0:app", 1, sfo, s_app_cap);
+        { /* test 308: Welcome Park never showed: is its folder there at all? */
+            SceIoStat st;
+            int v = sceIoGetstat("vs0:app/NPXS10007", &st) >= 0, u = sceIoGetstat("ux0:app/NPXS10007", &st) >= 0;
+            xs_log("apps: Welcome Park (NPXS10007) folder: vs0:app %s, ux0:app %s", v ? "yes" : "no", u ? "yes" : "no");
+        }
         if (key && s_app_count < s_app_cap) apps_cache_save(key);
         else key = 0;
         xs_log("apps: %d scanned from param.sfo, %d ms, saved to apps.bin", s_app_count, (int)((now_us() - t0) / 1000));
@@ -8315,6 +8320,24 @@ static int cache_thread(SceSize, void *) {
     ovr_apply();
     console_icons_pass();
     rom_icons_pass(); /* every boot, before a skipped pass returns */
+    char path[64], name[32];
+    int made = 0;
+    /* Sony's icons before the skip check: a skipped pass never copied the
+     * icon of a Sony app that joined the list since (Trophies, test 308: no
+     * icon). Two stats each when the copy is there already. */
+    { /* Sony's apps first: small copies, so Settings and XMB Settings never wait for the games */
+        int n_sys = 0;
+        uint64_t t = now_us();
+        for (int i = 0; i < s_app_count; i++)
+            if (s_apps[i].system != 3 && sys_ps3_name(i)) {
+                while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+                icon_src_path(i, path, sizeof path);
+                icon_cache_name(i, name, sizeof name);
+                sys_icon_copy(i, path, name);
+                n_sys++, made++;
+            }
+        xs_log("cache: %d Sony app icons ready first, %u ms (before the games, every boot)", n_sys, (unsigned)((now_us() - t) / 1000));
+    }
     if (!picked && cache_done_load()) {
         s_cache_skipped = 1;
         s_cache_gen++;
@@ -8328,21 +8351,6 @@ static int cache_thread(SceSize, void *) {
         s_cards_relang = !l || sceClibStrcmp(l, la_lang());
         if (l) sce_paf_free(l);
         if (s_cards_relang) xs_log("cards: system language \"%s\", cards made from Start images in several languages are checked", la_lang());
-    }
-    char path[64], name[32];
-    int made = 0;
-    { /* Sony's apps first: small copies, so Settings and XMB Settings never wait for the games */
-        int n_sys = 0;
-        uint64_t t = now_us();
-        for (int i = 0; i < s_app_count; i++)
-            if (s_apps[i].system != 3 && sys_ps3_name(i)) {
-                while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
-                icon_src_path(i, path, sizeof path);
-                icon_cache_name(i, name, sizeof name);
-                sys_icon_copy(i, path, name);
-                n_sys++, made++;
-            }
-        xs_log("cache: %d Sony app icons ready first, %u ms (before the games)", n_sys, (unsigned)((now_us() - t) / 1000));
     }
     /* icons first (small, needed for the list), then backgrounds */
     for (int pass = 0; pass < 1; pass++) /* pass 1 (backgrounds) parked */
