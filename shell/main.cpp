@@ -74,7 +74,7 @@ static volatile int s_log_len, s_log_lock, s_log_dropped;
 static int s_log_verbose;
 static int log_important(const char *l) {
     static const char *const k[] = {"fail", "error", "crash", "cannot", "missing", "not loaded", "disabled",
-                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "console icons:", "storage:", "system info:", "keyboard:"};
+                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "console icons:", "storage:", "system info:", "keyboard:", "notif"};
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
         if (sceClibStrstr(l, k[i])) return 1;
     return 0;
@@ -5609,9 +5609,10 @@ static int s_strip_snap;
  * only its focus is off. O brings the XMB back. */
 static int s_notif;
 static int s_notif_taps, s_notif_was_on; /* issue #17: clock-area taps left until the one that closes Sony's panel brings the XMB back */
+static uint64_t s_notif_t0; /* issue #26 probe: when notifications opened */
 static void notif_open(const char *why, int taps) {
     if (s_notif) return;
-    s_notif = 1, s_notif_taps = taps, s_notif_was_on = 1;
+    s_notif = 1, s_notif_taps = taps, s_notif_was_on = 1, s_notif_t0 = now_us();
     if (s_page) s_page->Hide();
     xs_log("notifications: %s: XMB hidden, status bar shown with its taps, O returns", why);
 }
@@ -6025,6 +6026,9 @@ static void handle_input(void) {
         SceTouchData td;
         sce_paf_memset(&td, 0, sizeof td);
         int on = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &td, 1) >= 0 && td.reportNum > 0;
+        if (on != s_notif_was_on) /* issue #26 probe: every touch while notifications are up */
+            xs_log("notif probe: touch %s at %d,%d, %u ms after opening", on ? "down" : "up", on ? td.report[0].x / 2 : -1, on ? td.report[0].y / 2 : -1,
+                   (unsigned)((now_us() - s_notif_t0) / 1000));
         if (on && !s_notif_was_on && td.report[0].x / 2 >= 640 && td.report[0].y / 2 < 88 && --s_notif_taps <= 0)
             notif_close("tap on the clock again");
         s_notif_was_on = on;
@@ -6239,6 +6243,33 @@ static void sb_dump_full(ui::Widget *w, int depth, int *lines) {
            sz ? (int)sz[1] : -1, n, w->IsVisible() ? "" : " (hidden)");
     (*lines)++;
     for (int i = 0; i < n; i++) sb_dump_full(w->GetChild(i), depth + 1, lines);
+}
+/* issue #26 probe (log only, nothing changes): while notifications are up,
+ * every 250 ms a signature of the status bar's tree (names, child counts,
+ * visibility); a change dumps the bar (8 dumps per opening, 24 per boot),
+ * so the log shows what Sony's list looks like open and closed */
+static void notif_probe(void) {
+    static uint64_t next;
+    static uint32_t last;
+    static int was, dumps, boot_dumps;
+    if (!s_notif) {
+        if (was) was = 0, xs_log("notif probe: notifications closed, %d dumps", dumps);
+        return;
+    }
+    uint64_t now = now_us();
+    if (!was) was = 1, dumps = 0, last = 0, next = 0, xs_log("notif probe: on (status bar %s, %d overlay pages)", s_statusbar ? "found" : "missing", s_overlays);
+    if (now < next || !s_statusbar) return;
+    next = now + 250000;
+    uint32_t s = sb_sig(s_statusbar, 0);
+    if (s == last) return;
+    last = s;
+    xs_log("notif probe: status bar %08X, %u ms after opening, %d overlay pages", (unsigned)s, (unsigned)((now - s_notif_t0) / 1000), s_overlays);
+    if (dumps >= 8 || boot_dumps >= 24) return;
+    dumps++, boot_dumps++;
+    int lines = 0, v = s_log_verbose;
+    s_log_verbose = 1; /* the dump's "dl" lines are kept with Debug log off too */
+    sb_dump_full(s_statusbar, 0, &lines);
+    s_log_verbose = v;
 }
 static void download_probe(void) {
     static uint64_t next;
@@ -7331,6 +7362,7 @@ static void frame(void *arg) {
         sb_dump(s_statusbar, 0, &lines);
     }
     download_probe();
+    notif_probe();
     /* debounced state.txt write: XMB in front and ~1.5 s without a move */
     if (s_state_dirty && s_xmb_front && now_us() - s_state_t > STATE_FLUSH_US) save_state();
     if (s_settings_dirty && now_us() - s_settings_t > STATE_FLUSH_US) save_settings_now();
@@ -8879,6 +8911,8 @@ extern "C" void xs_set_close_plugin(void *p) { s_close_plugin = p; }
 extern "C" void xs_page_event(uint32_t hash, int open) {
     static int count;
     if (count++ < 200) xs_log("page %s %08X", open ? "open " : "close", hash);
+    else if (s_notif) xs_log("notif probe: page %s %08X", open ? "open " : "close", hash); /* issue #26: past the cap too */
+    if (s_notif && count <= 200) xs_log("notif probe: page above was while notifications are up");
     if (is_base_page(hash)) return;
     if (open) {
         for (int i = 0; i < s_overlays; i++)
