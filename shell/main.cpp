@@ -414,6 +414,7 @@ struct App {
     char id[10];
     char cat;     /* XMB category it is listed under */
     char system;  /* from vs0:app (system app) */
+    char dev;     /* 0 ux0:app, 1 ur0:app, 2 gro0:app (game card) */
     char user_cat; /* category the user moved it to, or -1 */
     char hidden;   /* hidden by the user (Options > Hide) */
     char icon_failed, bg_failed, card_failed; /* don't retry images that won't load */
@@ -728,7 +729,9 @@ static int homebrew_cat(const char *id, const wchar_t *t) {
 }
 
 void w_copy(wchar_t *d, int n, const wchar_t *a);
-static void scan_dir(const char *base, int system, Scratch &sfo, int limit) {
+static const char *const k_app_dirs[3] = {"ux0:app", "ur0:app", "gro0:app"};
+static int s_ur0_dirs, s_gro0_dirs; /* folders in ur0:app / gro0:app (room in the table) */
+static void scan_dir(const char *base, int system, Scratch &sfo, int limit, int dev = 0) {
     SceUID d = sceIoDopen(base);
     if (d < 0) {
         xs_log("apps: cannot open %s 0x%08X", base, d);
@@ -770,6 +773,13 @@ static void scan_dir(const char *base, int system, Scratch &sfo, int limit) {
         if (!got && system && !sceClibStrncmp(a->id, "NPXS10007", 9)) w_copy(a->title, 64, L"Welcome Park"), got = 1;
         if (!got && system && !sceClibStrncmp(a->id, "NPXS10008", 9)) w_copy(a->title, 64, L"Trophy Collection"), got = 1;
         if (system && (!sceClibStrncmp(a->id, "NPXS10007", 9) || !sceClibStrncmp(a->id, "NPXS10008", 9))) xs_log("apps: %s listed by title ID (title %s)", a->id, got ? "ok" : "none");
+        if (dev) { /* user (VitaDeploy missing): ur0:app installs and the game card; untitled folders there aren't apps */
+            if (!got) continue;
+            int dup = 0;
+            for (int j = 0; j < s_app_count && !dup; j++)
+                if (!s_apps[j].system && !sceClibMemcmp(s_apps[j].id, a->id, 9)) dup = 1;
+            if (dup) continue; /* in ux0:app too: listed once */
+        }
         if (!got) {
             if (system) continue; /* background services have no title: not apps */
             utf8_to_w(a->id, 9, a->title, 64);
@@ -783,6 +793,7 @@ static void scan_dir(const char *base, int system, Scratch &sfo, int limit) {
             if (dup) continue;
         }
         a->system = (char)system;
+        a->dev = (char)dev;
         a->user_cat = -1;
         a->cat = (char)(system ? system_cat(a->title) : homebrew_cat(a->id, a->title));
         s_app_count++;
@@ -1603,12 +1614,13 @@ static void icons_boot_check(void);
  * ux0:app folder's name and modified time; while nothing was installed,
  * updated or removed, boot reads that one file instead of 54 param.sfo files */
 #define APPS_CACHE "ux0:data/psp2xmb/apps.bin"
-#define APPS_CACHE_MAGIC 0x32505841u /* "AXP2": rescan once so Welcome Park and Trophies join */
+#define APPS_CACHE_MAGIC 0x33505841u /* "AXP3": rescan once so ur0:app and game card apps join */
 static uint32_t apps_key(void) {
     uint32_t h = 2166136261u;
     /* ux0:patch too: a game update changes the version shown (issue #10) */
-    static const char *const dirs[2] = {"ux0:app", "ux0:patch"};
-    for (int di = 0; di < 2; di++) {
+    /* ur0:app and gro0:app too: an install there, or a card put in or taken out, rescans */
+    static const char *const dirs[4] = {"ux0:app", "ux0:patch", "ur0:app", "gro0:app"};
+    for (int di = 0; di < 4; di++) {
         SceUID d = sceIoDopen(dirs[di]);
         if (d < 0) {
             if (!di) return 0;
@@ -1703,7 +1715,8 @@ static void scan_apps(void) {
        * there were any) */
         if (s_vs0_dirs < 0) s_vs0_dirs = count_dirs("vs0:app");
         int vs0 = s_vs0_dirs;
-        int cap = (s_ux0_dirs > 0 ? s_ux0_dirs : 0) + (vs0 > 0 ? vs0 : 32) + 1 + 16;
+        s_ur0_dirs = count_dirs("ur0:app"), s_gro0_dirs = count_dirs("gro0:app");
+        int cap = (s_ux0_dirs > 0 ? s_ux0_dirs : 0) + (s_ur0_dirs > 0 ? s_ur0_dirs : 0) + (s_gro0_dirs > 0 ? s_gro0_dirs : 0) + (vs0 > 0 ? vs0 : 32) + 1 + 16;
         int was = s_app_cap;
         apps_grow(cap, 0); /* no heap: the old table (if any) stays */
         if (s_app_cap != was)
@@ -1725,6 +1738,9 @@ static void scan_apps(void) {
         int room = s_app_cap - (s_vs0_dirs > 0 ? s_vs0_dirs : 32) - 1;
         scan_dir("ux0:app", 0, sfo, room);
         if (s_app_count >= room) xs_log("apps: ux0:app stopped at %d of %d folders, room kept for vs0:app", s_app_count, s_ux0_dirs);
+        if (s_ur0_dirs > 0) scan_dir("ur0:app", 0, sfo, room, 1);
+        if (s_gro0_dirs > 0) scan_dir("gro0:app", 0, sfo, room, 2);
+        else xs_log("apps: no game card (gro0:app)");
         scan_dir("vs0:app", 1, sfo, s_app_cap);
         { /* test 308: Welcome Park never showed: is its folder there at all? */
             SceIoStat st;
@@ -2735,7 +2751,7 @@ static int app_runnable(int app) {
     if (s_apps[app].system) return 1;
     char p[64];
     SceIoStat st;
-    sceClibSnprintf(p, sizeof p, "ux0:app/%s/eboot.bin", s_apps[app].id);
+    sceClibSnprintf(p, sizeof p, "%s/%s/eboot.bin", k_app_dirs[s_apps[app].dev > 2 ? 0 : s_apps[app].dev], s_apps[app].id);
     return sceIoGetstat(p, &st) >= 0;
 }
 
@@ -3590,7 +3606,7 @@ static int menu_actions(int *a) {
     /* user (v0.2): own icon, for games and apps (Sony's keep their PS3 icons) */
     if (!s_opt_folder && s_opt_app >= 0 && s_apps[s_opt_app].system < 2 && !sys_ps3_name(s_opt_app)) a[n++] = A_ICON;
     /* ux0:app games and homebrew only, never Sony's apps or the suspended one */
-    if (!s_opt_folder && s_opt_app >= 0 && s_apps[s_opt_app].system == 0 && s_opt_app != s_running_app) a[n++] = A_DELETE;
+    if (!s_opt_folder && s_opt_app >= 0 && s_apps[s_opt_app].system == 0 && !(s_opt_app < s_app_count && s_apps[s_opt_app].dev == 2) && s_opt_app != s_running_app) a[n++] = A_DELETE; /* not a game card's game */
     /* user: a custom category can be deleted from the XMB itself */
     if (!s_open_folder && s_selected >= NCAT_FIXED && cat_exists(s_selected)) a[n++] = A_DEL_CAT;
     return n;
