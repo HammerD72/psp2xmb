@@ -2272,6 +2272,42 @@ static void con_release(void) {
     for (int c = 0; c < ROM_CONSOLES; c++) s_con_tex[c] = intrusive_ptr<graph::Surface>();
     s_con_n = 0;
 }
+/* Menu size, sharp text (user, 0.3.4: Large/PSP text blurry): the text was
+ * drawn at the rco's size and stretched by SetScale (1.42x on the selected
+ * title at PSP). Now at Large/PSP it is drawn at its size x f points in a
+ * box f times bigger and scaled by 1/f: shrunk, never stretched. Same look
+ * and layout, sharp glyphs; the glyphs live in paf's font cache, not the
+ * texture pool. Points are per character in paf and SetString puts the
+ * rco's back, so both ends are checked on every pass. Normal (f 1): the
+ * rco's size, nothing set. Returns the divisor for SetScale. */
+static float text_sharp(ui::Text *t, float *base, float f, float w, float h, float *last) {
+    if (!t || *base < 0.0f) return 1.0f;
+    uint32_t n = 0;
+    t->GetLength(n);
+    if (*base == 0.0f) { /* the rco's size, read once from the text itself */
+        if (!n) return 1.0f;
+        float b = 0.0f;
+        t->GetStyleAttribute(graph::TextStyleAttribute_Point, 0, b);
+        *base = b >= 8.0f && b <= 40.0f ? b : -1.0f;
+        xs_log("text: rco size %d pt read, %s", (int)b, *base > 0.0f ? "sharp at Large/PSP" : "odd, left stretched");
+        if (*base < 0.0f) return 1.0f;
+    }
+    float pt = f > 1.001f ? snapf(*base * f) : *base, fe = pt / *base;
+    if (n) {
+        float a = 0.0f, z = 0.0f;
+        t->GetStyleAttribute(graph::TextStyleAttribute_Point, 0, a);
+        t->GetStyleAttribute(graph::TextStyleAttribute_Point, n - 1, z);
+        if (a != pt || z != pt) t->SetStyleAttribute(graph::TextStyleAttribute_Point, 0, n, pt);
+    }
+    if (fe != *last) {
+        *last = fe, t->SetSize(w * fe, h * fe, 0.0f);
+        static int logged = -1;
+        if (s_ui_opt != logged && fe > 1.0f) logged = s_ui_opt, xs_log("text: drawn at %d pt and shrunk, not stretched (menu size x%d%%)", (int)pt, (int)(s_ui * 100.0f + 0.5f));
+    }
+    return fe;
+}
+static float s_pt_item, s_pt_sub, s_pt_label; /* the rco's sizes (19, 14, 18), read at first use */
+
 static void layout_items(void) {
     if (s_selected != CAT_EMULATORS) con_release();
     static int bound[ITEM_SLOTS];
@@ -2501,8 +2537,10 @@ static void layout_items(void) {
             static int logged;
             if (e && !logged++) xs_log("empty list message shown");
         }
+        static float empty_fe = 1.0f;
+        float efe = text_sharp(s_empty, &s_pt_item, s_ui, ITEM_W, 44.0f, &empty_fe);
         s_empty->SetPos(snapf(ITEM_TEXT_X + ITEM_W / 2 * s_ui + xo), snapf(ITEM_SEL_Y), 0.0f);
-        s_empty->SetScale(s_ui, s_ui, 1.0f);
+        s_empty->SetScale(s_ui / efe, s_ui / efe, 1.0f);
         s_empty->SetColor(1.0f, 1.0f, 1.0f, e ? TXT_SECONDARY : 0.0f); /* secondary text */
     }
     for (int k = 0; k < ITEM_SLOTS; k++) {
@@ -2615,9 +2653,11 @@ static void layout_items(void) {
         if (pos != s_item) alpha *= 1.0f - DIM_FADE * s_dim;
         if (t) {
             float ts = (1.0f + (ITEM_TEXT_ACTIVE - 1.0f) * f) * s_ui;
+            static float row_fe[ITEM_SLOTS] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+            float tfe = text_sharp(t, &s_pt_item, s_ui_opt ? ITEM_TEXT_ACTIVE * s_ui : 1.0f, ITEM_W, 44.0f, &row_fe[k]); /* the selected size: every row shrinks to its own */
             /* scaling is about the widget's centre: keep the left edge put */
             t->SetPos(snapf(ITEM_TEXT_X + ITEM_W / 2 * ts + xo), snapf(y), 0.0f);
-            t->SetScale(ts, ts, 1.0f);
+            t->SetScale(ts / tfe, ts / tfe, 1.0f);
             t->SetColor(1.0f, 1.0f, 1.0f, alpha);
         }
         if (ic) {
@@ -2649,7 +2689,9 @@ static void layout_items(void) {
                 sub_entry = i, sub_gen = s_lists_gen;
             }
             s_sub->SetPos(snapf(ITEM_TEXT_X + ITEM_W / 2 * s_ui + xo), snapf(y - 26.0f * s_ui), 0.0f);
-            s_sub->SetScale(s_ui, s_ui, 1.0f);
+            static float sub_fe = 1.0f;
+            float sfe = text_sharp(s_sub, &s_pt_sub, s_ui, ITEM_W, 26.0f, &sub_fe);
+            s_sub->SetScale(s_ui / sfe, s_ui / sfe, 1.0f);
             s_sub->SetColor(1.0f, 1.0f, 1.0f, TXT_SECONDARY * f * f); /* secondary: quieter than the title */
             sub_set = 1;
         }
@@ -3196,12 +3238,13 @@ static void launch_selected(void) {
 
 /* s_scroll: animated position of the bar, in icons (declared above) */
 
+static int s_label_fix; /* the label text changed: layout_bar runs once more (sharp text) */
 static void set_label(void) {
     wchar_t w[48];
     if (s_arrange == 2) w_copy(w, 48, L"<  "), w_cat_ascii(w, 48, cat_name(s_selected)), w_cat_ascii(w, 48, "  >");
     else if (s_arrange == 1) w_copy(w, 48, L"Arrange: "), w_cat_ascii(w, 48, cat_name(s_selected));
     else w_copy(w, 48, L""), w_cat_ascii(w, 48, cat_name(s_selected));
-    if (s_label) s_label->SetString(paf::wstring(w));
+    if (s_label) s_label->SetString(paf::wstring(w)), s_label_fix = 1; /* sharp text: its points again on the next pass */
 }
 
 /* Called every frame: eases the bar toward the selected category. The
@@ -3223,7 +3266,7 @@ static void layout_bar(void) {
     }
     static int drawn_arr = -1;
     if (s_arrange != drawn_arr) drawn_arr = s_arrange, drawn = -1.0f;
-    if (s_scroll == drawn && s_dim == drawn_dim && fa == drawn_fa) return; /* nothing moved: leave the widgets alone */
+    if (s_scroll == drawn && s_dim == drawn_dim && fa == drawn_fa && !s_label_fix) return; /* nothing moved: leave the widgets alone */
     drawn = s_scroll;
     drawn_dim = s_dim;
     drawn_fa = fa;
@@ -3256,7 +3299,10 @@ static void layout_bar(void) {
      * their icons (the art sits right of centre: Game +1.5 px, Utilities +3) */
     static const signed char k_label_dx[NCAT_FIXED] = {0, 0, 0, 0, 2, 2, 3, 2};
     float ldx = s_selected >= 0 && s_selected < NCAT_FIXED ? (float)k_label_dx[s_selected] : 0.0f;
-    if (s_label) s_label->SetPos(snapf(SEL_X + ldx), snapf(CAT_LABEL_Y), 0.0f), s_label->SetScale(s_ui, s_ui, 1.0f), s_label->SetColor(1.0f, 1.0f, 1.0f, 1.0f - fa);
+    static float label_fe = 1.0f;
+    float lfe = text_sharp(s_label, &s_pt_label, s_ui, 300.0f, 40.0f, &label_fe);
+    s_label_fix = 0;
+    if (s_label) s_label->SetPos(snapf(SEL_X + ldx), snapf(CAT_LABEL_Y), 0.0f), s_label->SetScale(s_ui / lfe, s_ui / lfe, 1.0f), s_label->SetColor(1.0f, 1.0f, 1.0f, 1.0f - fa);
     static int ldx_logged;
     if (ldx > 0.0f && !ldx_logged++) xs_log("category label: %s nudged %d px right", cat_name(s_selected), (int)ldx);
     /* breadcrumb (user): the folder icon keeps the focused row's size and
