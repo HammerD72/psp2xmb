@@ -6623,6 +6623,15 @@ static int on_home_page(void) {
         static int was_vis;
         static uint64_t off_t;
         uint64_t t = now_us();
+        /* issue #35 (XMB over the cards, QLInstaller's shortcuts in the row):
+         * a row once slow to hide was dropped for the whole session and the
+         * PS-press guesses took over, the ones that drew the XMB over the
+         * cards. Now it is dropped only until SceShell hides it again: from
+         * then on it is the switcher signal again */
+        if (s_row_bad && was_vis && !s_row_vis) {
+            s_row_bad = 0, off_t = 0, s_ps_switch = 0;
+            xs_log("ps: store row hidden again, used as the switcher signal again (issue #35)");
+        }
         if (!s_row_bad) {
             if (s_row_vis && !s_ps_switch && !off_t && !was_vis) {
                 s_ps_switch = 1;
@@ -6640,9 +6649,9 @@ static int on_home_page(void) {
             /* not trusted yet: switcher closed by PS / a card while the row stays up */
             if (!trusted && s_row_vis && !s_ps_switch) {
                 if (!off_t) off_t = t;
-                else if (t - off_t > 1000000) {
+                else if (t - off_t > (s_store_row ? 2000000u : 1000000u)) { /* #35: Shown (QLInstaller's row) gets 2 s */
                     s_row_bad = 1;
-                    xs_log("ps: store row stays after the switcher, not used");
+                    xs_log("ps: store row stays after the switcher, not used until it hides (issue #35)");
                 }
             } else off_t = 0;
         }
