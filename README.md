@@ -39,7 +39,7 @@ psp2xmb is a taiHEN plugin that turns the LiveArea home screen into a PS3-style 
 - **Idle dim**: the screen dims after 30 seconds to 10 minutes, or never.
 - **OLED care**: the clock drifts a few pixels, gets softer and fades after 15 seconds.
 - **Switcher shortcuts**: the PS Store row at the bottom of the PS button's app switcher is hidden by default. Set it to Shown if you use QLInstaller's shortcuts there.
-- **Menu size**: Normal, Large (x1.15) or PSP (x1.25). Icons, titles, spacing and the clock grow together, for a look closer to the PSP.
+- **Menu size**: Normal, Large (x1.15) or PSP (x1.25). Icons, titles, spacing and the clock grow together, for a look closer to the PSP. Text is drawn at the bigger size, so it stays sharp.
 
 ### Navigation
 - **PS3 key repeat**: one step on the press, the next after 300 ms, then one every 50 ms. Reversing direction starts over. Same in the XMB, the Triangle menu and the keyboard.
@@ -56,7 +56,8 @@ psp2xmb is a taiHEN plugin that turns the LiveArea home screen into a PS3-style 
 - **Custom categories** (up to 4): create, rename, reorder and delete them, give each its own icon, and pick which apps go in.
 
 ### Your apps and games
-- Everything in `ux0:app`, plus Sony's system apps from `vs0:app`.
+- Everything in `ux0:app` and `ur0:app` (apps such as VitaDeploy installed to internal storage), the game in the game card slot, plus Sony's system apps from `vs0:app`.
+- Installing something, or putting in, taking out or swapping a game card, updates the list when you come back to the home screen.
 - **Sort**: Recently played, A-Z or Manual. Change it in XMB Settings, or straight from the Triangle menu on any item.
 - **Move** (Square, or Triangle > **Move to...**): pick up an app or folder. Left/Right carries it to another category; Up/Down puts it where you want. Sort: Manual keeps that order.
 - **Folders** (up to 48): Triangle > **Move to Folder...** creates one or adds to one. Rename, delete or sort them from their own Triangle menu.
@@ -192,7 +193,8 @@ N is the category's own number (1 to 4), given when you create it. It stays the 
 Put PNGs in `ux0:data/psp2xmb/custom/`, then press Triangle on a game or app > **Change Icon...** and pick one. **Default icon** puts its own back.
 
 - A wide PNG (3:2 or wider, e.g. 320 x 176) fills the whole card in PS3 Style; a square one sits on the dark card.
-- Sony's apps keep their PS3 icons.
+- Sony's apps keep their PS3 icons. Apps and ROMs without an icon of their own show their category's icon.
+- Icons load in the background while you scroll, and the background icon work waits while you press buttons.
 
 ### ROMs
 
@@ -219,6 +221,7 @@ Without one, RetroArch's own XMB icon is used when RetroArch's assets are instal
 | Triangle | Options for the selected item or category |
 | Square | Move the selected app or folder |
 | Select | Arrange categories (when turned on) |
+| L / R | Page up / down (they no longer also flip SceShell's pages behind the XMB) |
 | PS | SceShell's app switcher, as usual |
 | Tap the clock | Sony's notifications; the XMB comes back when the list closes (or press O) |
 
