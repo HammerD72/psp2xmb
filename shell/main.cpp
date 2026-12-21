@@ -5863,6 +5863,7 @@ static uint64_t s_bounce_t;
 /* PS3 idle dim: after 30 s without input the icons and text fade out and
  * only the wave moves; the press that wakes it does nothing else */
 static uint64_t s_last_input;
+volatile uint64_t s_input_t; /* B2 (0.3.5): the last button, touch or stick input on the XMB */
 static int s_idle, s_idle_swallow;
 static ui::Widget *s_root;
 static void idle_tick(int active) {
@@ -6139,6 +6140,7 @@ static void handle_input(void) {
         if (any) {
             if (s_idle) s_idle = 0, s_idle_swallow = 1, xs_log("idle: woken");
             s_last_input = now_us();
+            s_input_t = s_last_input;
         }
         if (s_idle_swallow) {
             if (any) return;
@@ -8555,11 +8557,24 @@ static const char *const k_ra_icon[ROM_CONSOLES] = {
     "Sega - 32X", "Atari - Lynx", "Atari - 7800", "Atari - 5200", "Microsoft - MSX", "Coleco - ColecoVision", "Commodore - 64",
     "Commodore - Amiga", "Sinclair - ZX Spectrum", "DOS", "GCE - Vectrex", "SNK - Neo Geo", "Nintendo - Nintendo 3DS", "ScummVM",
     "PICO-8", "RPG Maker", "Flash"};
+/* Background icon work (cache thread) runs only while the XMB is in front
+ * and, B2 (0.3.5, test 320: icons waited 1049 ms on average while the boot
+ * pass ran, 2.8 s at worst), not within 0.5 s of a button, touch or stick
+ * input: the card and the UI thread are the user's while they scroll. A
+ * wait is cut at 3 s so a held direction can't stop the pass for good. */
+static void bg_wait(void) {
+    while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+    uint64_t t0 = now_us();
+    int waited = 0;
+    while (now_us() - s_input_t < 500000 && now_us() - t0 < 3000000) sceKernelDelayThread(50 * 1000), waited = 1;
+    static int logged;
+    if (waited && !logged++) xs_log("cache: background icon work held while buttons are pressed (B2)");
+}
 static void console_icons_pass(void) {
     int own = 0, ra = 0, none = 0;
     for (int c = 0; c < NCORES; c++) {
         if (!s_rom_seen[c]) continue;
-        while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+        bg_wait();
         char p[128], name[16], cp[48];
         SceIoStat st, cst;
         sceClibSnprintf(name, sizeof name, "con_%d.png", c);
@@ -8590,7 +8605,7 @@ static void rom_icons_pass(void) {
     int found = 0, made = 0, big = 0;
     for (int i = 0; i < s_app_count; i++) {
         if (s_apps[i].system != 3) continue;
-        while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+        bg_wait();
         int k = s_rom_of[i];
         char p[ROM_PATH + 8], name[32];
         sceClibSnprintf(p, sizeof p, "%s", rom_path(k));
@@ -8639,7 +8654,7 @@ static int cache_thread(SceSize, void *) {
         uint64_t t = now_us();
         for (int i = 0; i < s_app_count; i++)
             if (s_apps[i].system != 3 && sys_ps3_name(i)) {
-                while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+                bg_wait();
                 icon_src_path(i, path, sizeof path);
                 icon_cache_name(i, name, sizeof name);
                 sys_icon_copy(i, path, name);
@@ -8666,7 +8681,7 @@ static int cache_thread(SceSize, void *) {
         for (int i = 0; i < s_app_count; i++) {
             /* only while the XMB is in front: a conversion takes ~130 KB of
              * SceShell's heap for a moment, never while an app is starting */
-            while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+            bg_wait();
             if (s_apps[i].system == 3) continue; /* ROMs: no icon */
             if (pass == 0) {
                 icon_src_path(i, path, sizeof path);
