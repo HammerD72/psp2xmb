@@ -74,7 +74,7 @@ static volatile int s_log_len, s_log_lock, s_log_dropped;
 static int s_log_verbose;
 static int log_important(const char *l) {
     static const char *const k[] = {"fail", "error", "crash", "cannot", "missing", "not loaded", "disabled",
-                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "console icons:", "storage:", "system info:", "keyboard:", "notif", "issue #", "text:", "pad:", "frame time"};
+                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "console icons:", "storage:", "system info:", "keyboard:", "notif", "issue #", "text:", "pad:"};
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
         if (sceClibStrstr(l, k[i])) return 1;
     return 0;
@@ -4317,13 +4317,14 @@ static void tick_row(ui::Text *t, int k, int want, float bw) {
     if (want) {
         math::v2 b;
         on = t->GetBounds(b) >= 0 && b.extract_x() >= bw - 0.5f; /* at least the box: cut there */
-        static int logged;
-        if (logged < 6) logged++, xs_log("triangle menu: ticker row %d, text %d px in a %d px box: %s", k, (int)b.extract_x(), (int)bw, on ? "scrolls" : "fits");
+        static int logged, last_k = -1, last_w = -1; /* test 320: the same row 6 times: only when it changes */
+        int tw = (int)b.extract_x();
+        if (logged < 6 && (k != last_k || tw != last_w)) logged++, last_k = k, last_w = tw, xs_log("triangle menu: ticker row %d, text %d px in a %d px box: %s", k, tw, (int)bw, on ? "scrolls" : "fits");
     }
     if (on && !(s_tick >> k & 1)) {
         int e = t->StartAutoScroll(ui::Text::SCROLL_TYPE_HORIZONTAL);
         static int logged;
-        if (logged < 3) logged++, xs_log("triangle menu: ticker started on row %d: 0x%08X", k, e);
+        if (e < 0 && logged < 3) logged++, xs_log("triangle menu: ticker failed on row %d: 0x%08X", k, e); /* test 320: only a failure is news */
         s_tick |= 1u << k;
     } else if (!on && (s_tick >> k & 1)) {
         t->StopAutoScroll();
@@ -7155,6 +7156,10 @@ static void log_pool_owners(int used_kb) {
     if (s_crumb_icon) s_crumb_icon->GetTexture(t), add(t.get(), 3);
     t = intrusive_ptr<graph::Surface>();
     int ours = RCO_TEX_KB + kb[0] + kb[1] + kb[2] + kb[3];
+    static int last[5] = {-1, -1, -1, -1, -1}; /* test 320: the same line every 10 s: only when something changed */
+    int now5[5] = {used_kb, kb[0], kb[1], kb[2], kb[3]};
+    if (!sceClibMemcmp(last, now5, sizeof last)) return;
+    sceClibMemcpy(last, now5, sizeof last);
     xs_log("pool: %d KB used = rco %d + list icons %d (%d) + category 96 px %d (%d) + rows' textures outside the cache %d (%d) + crumb %d + not held by psp2xmb %d (%d rco refs known)",
            used_kb, RCO_TEX_KB, kb[0], cnt[0], kb[1], cnt[1], kb[2], cnt[2], kb[3], used_kb - ours, rco);
 }
