@@ -731,6 +731,17 @@ static int homebrew_cat(const char *id, const wchar_t *t) {
 void w_copy(wchar_t *d, int n, const wchar_t *a);
 static const char *const k_app_dirs[3] = {"ux0:app", "ur0:app", "gro0:app"};
 static int s_ur0_dirs, s_gro0_dirs; /* folders in ur0:app / gro0:app (room in the table) */
+static char s_gro0_id[10]; /* the game card's title ID at the last scan ("" = no card) */
+/* the card's game: the first folder in gro0:app, "" with no card */
+static void gro0_id(char *out) {
+    out[0] = 0;
+    SceUID d = sceIoDopen("gro0:app");
+    if (d < 0) return;
+    SceIoDirent e;
+    sce_paf_memset(&e, 0, sizeof e);
+    if (sceIoDread(d, &e) > 0 && SCE_S_ISDIR(e.d_stat.st_mode)) sceClibStrncpy(out, e.d_name, 9), out[9] = 0;
+    sceIoDclose(d);
+}
 static void scan_dir(const char *base, int system, Scratch &sfo, int limit, int dev = 0) {
     SceUID d = sceIoDopen(base);
     if (d < 0) {
@@ -1716,6 +1727,7 @@ static void scan_apps(void) {
         if (s_vs0_dirs < 0) s_vs0_dirs = count_dirs("vs0:app");
         int vs0 = s_vs0_dirs;
         s_ur0_dirs = count_dirs("ur0:app"), s_gro0_dirs = count_dirs("gro0:app");
+        gro0_id(s_gro0_id);
         int cap = (s_ux0_dirs > 0 ? s_ux0_dirs : 0) + (s_ur0_dirs > 0 ? s_ur0_dirs : 0) + (s_gro0_dirs > 0 ? s_gro0_dirs : 0) + (vs0 > 0 ? vs0 : 32) + 1 + 16;
         int was = s_app_cap;
         apps_grow(cap, 0); /* no heap: the old table (if any) stays */
@@ -1730,7 +1742,7 @@ static void scan_apps(void) {
     if (dropped)
         xs_log("apps: deleted game dropped from apps.bin (no rescan), %d left, %d ms", s_app_count, (int)((now_us() - t0) / 1000));
     else if (key && apps_cache_load(key))
-        xs_log("apps: %d from apps.bin (nothing in ux0:app changed), %d ms", s_app_count, (int)((now_us() - t0) / 1000));
+        xs_log("apps: %d from apps.bin (nothing installed, removed or swapped), %d ms", s_app_count, (int)((now_us() - t0) / 1000));
     else {
         Scratch sfo(8192); /* param.sfo reads, freed after the scan */
         if (!sfo.p) return;
@@ -3962,9 +3974,17 @@ static void start_cache_thread(void);
 static void rescan_if_installed(void) {
     if (!s_app_count || !s_cache_done) return;
     int n = count_dirs("ux0:app");
-    if (n < 0 || n == s_ux0_dirs) return;
+    /* test 320 review: back home, ur0:app installs and a card put in, taken
+     * out or swapped are seen too (were: only at the next boot) */
+    int nu = count_dirs("ur0:app");
+    char card[10];
+    gro0_id(card);
+    if (n >= 0 && n == s_ux0_dirs && (nu < 0 || nu == s_ur0_dirs) && !sceClibStrncmp(card, s_gro0_id, 10)) return;
+    if (n < 0) return;
+    if (nu != s_ur0_dirs || sceClibStrncmp(card, s_gro0_id, 10))
+        xs_log("apps: ur0:app %d -> %d folders, game card %s -> %s, scanning again", s_ur0_dirs, nu, s_gro0_id[0] ? s_gro0_id : "none", card[0] ? card : "none");
     if (s_ux0_dirs == -2) xs_log("apps: lists again (%d folders in ux0:app)", n);
-    else xs_log("apps: ux0:app changed (%d -> %d folders), scanning again", s_ux0_dirs, n);
+    else if (n != s_ux0_dirs) xs_log("apps: ux0:app changed (%d -> %d folders), scanning again", s_ux0_dirs, n);
     if (s_opt_open) opt_close();
     save_state(); /* folder contents by title ID: indexes move */
     int sel = s_selected, it = s_item;
