@@ -74,7 +74,7 @@ static volatile int s_log_len, s_log_lock, s_log_dropped;
 static int s_log_verbose;
 static int log_important(const char *l) {
     static const char *const k[] = {"fail", "error", "crash", "cannot", "missing", "not loaded", "disabled",
-                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "console icons:", "storage:", "system info:", "keyboard:", "notif", "issue #"};
+                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "console icons:", "storage:", "system info:", "keyboard:", "notif", "issue #", "text:", "pad:", "frame time"};
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
         if (sceClibStrstr(l, k[i])) return 1;
     return 0;
@@ -2296,9 +2296,23 @@ static void con_release(void) {
  * texture pool. Points are per character in paf and SetString puts the
  * rco's back, so both ends are checked on every pass. Normal (f 1): the
  * rco's size, nothing set. Returns the divisor for SetScale. */
+/* test 318 (frozen XMB at 125%, first screen 1184 ms): the points are set
+ * only when they differ by more than half a point (a size paf stores a
+ * little differently matched never: set again every frame), and one set
+ * that doesn't stick turns sharp text off for that kind (stretched as
+ * before, logged once) */
+static float pt_diff(float a, float b) { return a > b ? a - b : b - a; }
 static float text_sharp(ui::Text *t, float *base, float f, float w, float h, float *last) {
-    if (!t || *base < 0.0f) return 1.0f;
+    if (!t) return 1.0f;
     uint32_t n = 0;
+    if (*base < 0.0f) { /* off: -base is the rco's size (odd read: -1, nothing to put back) */
+        if (*last != 1.0f) { /* this one was enlarged: its points and box back */
+            *last = 1.0f, t->SetSize(w, h, 0.0f);
+            t->GetLength(n);
+            if (n && -*base >= 8.0f) t->SetStyleAttribute(graph::TextStyleAttribute_Point, 0, n, -*base);
+        }
+        return 1.0f;
+    }
     t->GetLength(n);
     if (*base == 0.0f) { /* the rco's size, read once from the text itself */
         if (!n) return 1.0f;
@@ -2313,7 +2327,20 @@ static float text_sharp(ui::Text *t, float *base, float f, float w, float h, flo
         float a = 0.0f, z = 0.0f;
         t->GetStyleAttribute(graph::TextStyleAttribute_Point, 0, a);
         t->GetStyleAttribute(graph::TextStyleAttribute_Point, n - 1, z);
-        if (a != pt || z != pt) t->SetStyleAttribute(graph::TextStyleAttribute_Point, 0, n, pt);
+        if (pt_diff(a, pt) > 0.5f || pt_diff(z, pt) > 0.5f) {
+            t->SetStyleAttribute(graph::TextStyleAttribute_Point, 0, n, pt);
+            float c = 0.0f;
+            t->GetStyleAttribute(graph::TextStyleAttribute_Point, 0, c);
+            if (pt_diff(c, pt) > 0.5f) { /* didn't stick: this kind stays stretched */
+                xs_log("text: %d pt set, %d pt read back: doesn't stick, left stretched", (int)pt, (int)c);
+                t->SetStyleAttribute(graph::TextStyleAttribute_Point, 0, n, *base);
+                *base = -*base; /* off, the size kept for the others of this kind */
+                if (*last != 1.0f) *last = 1.0f, t->SetSize(w, h, 0.0f);
+                return 1.0f;
+            }
+            static unsigned sets;
+            if (++sets == 200) xs_log("text: 200 size sets so far (one per text change)");
+        }
     }
     if (fe != *last) {
         *last = fe, t->SetSize(w * fe, h * fe, 0.0f);
