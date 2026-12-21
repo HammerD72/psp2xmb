@@ -524,6 +524,7 @@ static int s_icon_restart; /* back to PS3 from the theme folder: shown after a r
 static int s_icon_set; /* XMB Settings > Theme > Icons: 0 the built-in PS3 icons (rco), 1 the theme folder's files */
 static void load_theme_icons(void);
 static void cat_hd_update(void);
+static int s_cat_hd_gen; /* bumped whenever a category icon's texture changes (its 128 px copy in or out) */
 static void glow_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
 #define CFG_ROWS 30 /* + Menu size (29) */ /* + Switcher shortcuts (28, issue #23) */ /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
@@ -2368,6 +2369,27 @@ static void layout_items(void) {
     if (s_selected != CAT_EMULATORS) con_release();
     static int bound[ITEM_SLOTS];
     static char icon_ok[ITEM_SLOTS]; /* the row shows its own app's icon */
+    /* v0.4 (user: ROMs without art showed the old low-res icon, 64 px rco art
+     * at 110 px at PSP size): a row with no icon of its own shows the selected
+     * category's icon as the category bar has it: its sharp 128 px copy once
+     * loaded. Shared, so no memory of its own. Rows still loading stay empty. */
+    static char ph[ITEM_SLOTS];
+    static int ph_gen = -1;
+    auto set_ph = [&](int k) {
+        ph[k] = 0;
+        if (!s_item_icons[k] || s_selected < 0 || !s_cat[s_selected]) return;
+        intrusive_ptr<graph::Surface> c;
+        s_cat[s_selected]->GetTexture(c);
+        if (c.get()) s_item_icons[k]->SetTexture(c), ph[k] = 1;
+    };
+    if (ph_gen != s_cat_hd_gen) { /* the 128 px copy came in (or went): the placeholders follow */
+        ph_gen = s_cat_hd_gen;
+        int n = 0;
+        for (int k = 0; k < ITEM_SLOTS; k++)
+            if (ph[k]) set_ph(k), n++;
+        static int logged;
+        if (n && logged++ < 2) xs_log("icons: %d rows without their own icon show the category icon at 128 px", n);
+    }
     static uint64_t fade_t[ITEM_SLOTS]; /* PS3: a freshly read icon fades in over 150 ms */
     static int fading;
     uint64_t tnow = now_us();
@@ -2430,7 +2452,7 @@ static void layout_items(void) {
             fade_t[k] = tnow; /* PS3: a late icon fades in (150 ms), it doesn't pop */
             s_row_ar[k] = icon_aspect(a);
             drawn = -1.0f; /* re-lay this row with the icon's own shape */
-        } else if (icon_bad(a)) icon_ok[k] = 1; /* keeps the placeholder */
+        } else if (icon_bad(a)) icon_ok[k] = 1, set_ph(k); /* no icon of its own: the category icon, sharp */
     }
     /* user (slow icons after a reboot): how long the first screen of icons
      * takes, from the first frame with rows bound to the last row's icon */
@@ -2669,9 +2691,12 @@ static void layout_items(void) {
                 icon_ok[k] = surf || icon_bad(i);
                 if (surf && s_icon_fresh) fade_t[k] = tnow; /* just read: fade in; already cached: there at once */
                 s_row_ar[k] = surf ? icon_aspect(i) : 1.0f;
+                ph[k] = 0;
                 if (ic && surf) {
                     intrusive_ptr<graph::Surface> p(surf, true);
                     ic->SetTexture(p);
+                } else if (ic && icon_bad(i)) {
+                    set_ph(k); /* no icon of its own: the category icon, sharp */
                 } else if (ic && s_cat_lo && s_selected < NCAT_FIXED && s_cat_lo[s_selected].get()) {
                     ic->SetTexture(s_cat_lo[s_selected]); /* not loaded yet: the rco's 64 px category icon (never the 96 px copy, never the last app's) */
                 } else if (ic && s_cat[s_selected]) {
@@ -8771,7 +8796,7 @@ static void cat_hd_update(void) {
     int c = s_selected < NCAT_FIXED ? s_selected : -1;
     if (c != want) want = c, rest = 0;
     if (want == hd || ++rest < 10) return;
-    if (hd >= 0 && s_cat[hd] && s_cat_lo[hd].get()) s_cat[hd]->SetTexture(s_cat_lo[hd]); /* the 96 px one is freed */
+    if (hd >= 0 && s_cat[hd] && s_cat_lo[hd].get()) s_cat[hd]->SetTexture(s_cat_lo[hd]), s_cat_hd_gen++; /* the 96 px one is freed */
     hd = want;
     if (hd < 0 || !s_cat[hd]) return;
     char path[80];
@@ -8794,6 +8819,7 @@ static void cat_hd_update(void) {
         return;
     }
     s_cat[hd]->SetTexture(surf);
+    s_cat_hd_gen++; /* rows without their own icon take the 128 px copy too */
     static int logged;
     if (!logged++) xs_log("icons: selected category at 96 px (%s, %d x %d)", path, surf->GetWidth(), surf->GetHeight());
 }
