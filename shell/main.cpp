@@ -1755,11 +1755,6 @@ static void scan_apps(void) {
         if (s_gro0_dirs > 0) scan_dir("gro0:app", 0, sfo, room, 2);
         else xs_log("apps: no game card (gro0:app)");
         scan_dir("vs0:app", 1, sfo, s_app_cap);
-        { /* test 308: Welcome Park never showed: is its folder there at all? */
-            SceIoStat st;
-            int v = sceIoGetstat("vs0:app/NPXS10007", &st) >= 0, u = sceIoGetstat("ux0:app/NPXS10007", &st) >= 0;
-            xs_log("apps: Welcome Park (NPXS10007) folder: vs0:app %s, ux0:app %s", v ? "yes" : "no", u ? "yes" : "no");
-        }
         if (key && s_app_count < s_app_cap) apps_cache_save(key);
         else key = 0;
         xs_log("apps: %d scanned from param.sfo, %d ms, saved to apps.bin", s_app_count, (int)((now_us() - t0) / 1000));
@@ -2352,8 +2347,6 @@ static float text_sharp(ui::Text *t, float *base, float f, float w, float h, flo
                 if (*last != 1.0f) *last = 1.0f, t->SetSize(w, h, 0.0f);
                 return 1.0f;
             }
-            static unsigned sets;
-            if (++sets == 200) xs_log("text: 200 size sets so far (one per text change)");
         }
     }
     if (fe != *last) {
@@ -3161,7 +3154,7 @@ static int folder_create(int cat, const char *name) {
             folders_changed();
             int used = 0;
             for (int j = 0; j < MAX_FOLDERS; j++) used += s_folder_name[j][0] != 0;
-            xs_log("folders: created %d, %d of %d in use (issue #30: was 16)", k + 1, used, MAX_FOLDERS);
+            if (used == 1 || used >= MAX_FOLDERS - 4) xs_log("folders: created %d, %d of %d in use (issue #30: was 16)", k + 1, used, MAX_FOLDERS); /* v0.4: the first and the last few only */
             return k + 1;
         }
     xs_log("folders: all %d in use, none created", MAX_FOLDERS);
@@ -6416,7 +6409,6 @@ static void notif_tick(void) {
     static int tx, ty;
     if (release && --release == 0 && env) {
         ui::wutil::PostTouchScreenEvent(env, ui::EV_TOUCH_RELEASE, inputdevice::touchscreen::Data::STATE_RELEASE, tx, ty, 0, 0);
-        xs_log("notifications: bubble tap released");
     }
     if (!s_notif) {
         frames = 0;
@@ -6807,7 +6799,7 @@ static void pad_shoulders(int owned) {
     if (owned != was) {
         was = owned;
         static int logs;
-        if (owned && logs++ < 8) xs_log("pad: L/R kept from SceShell while the XMB is up (%u readings filtered so far, issue #36)", s_pad_cut);
+        if (owned && logs++ < 2) xs_log("pad: L/R kept from SceShell while the XMB is up (%u readings filtered so far, issue #36)", s_pad_cut);
     }
 }
 
