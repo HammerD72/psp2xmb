@@ -3997,8 +3997,10 @@ static void start_cat_next(void) {
 static void load_state(void);
 static void opt_close(void);
 static void start_cache_thread(void);
+static volatile int s_cache_stop; /* 0.4.1: the rescan asks the icon pass to stop (bg_wait) */
+static int s_rescan_pending; /* a change seen while the icon pass ran: rescan once it has stopped */
 static void rescan_if_installed(void) {
-    if (!s_app_count || !s_cache_done) return;
+    if (!s_app_count) return;
     int n = count_dirs("ux0:app");
     /* test 320 review: back home, ur0:app installs and a card put in, taken
      * out or swapped are seen too (were: only at the next boot) */
@@ -4007,6 +4009,13 @@ static void rescan_if_installed(void) {
     gro0_id(card);
     if (n >= 0 && n == s_ux0_dirs && (nu < 0 || nu == s_ur0_dirs) && !sceClibStrncmp(card, s_gro0_id, 10)) return;
     if (n < 0) return;
+    if (!s_cache_done) { /* the icon pass is running (it can run all session): stop it, rescan after */
+        s_cache_stop = 1, s_rescan_pending = 1;
+        static int logged;
+        if (logged++ < 3) xs_log("apps: install seen while the icon pass ran, pass stopped for the rescan");
+        return;
+    }
+    s_rescan_pending = 0;
     if (nu != s_ur0_dirs || sceClibStrncmp(card, s_gro0_id, 10))
         xs_log("apps: ur0:app %d -> %d folders, game card %s -> %s, scanning again", s_ur0_dirs, nu, s_gro0_id[0] ? s_gro0_id : "none", card[0] ? card : "none");
     if (s_ux0_dirs == -2) xs_log("apps: lists again (%d folders in ux0:app)", n);
@@ -7636,6 +7645,7 @@ static void frame(void *arg) {
         s_ovr_refresh = -1;
         lists_changed();
     }
+    if (s_rescan_pending && s_cache_done && s_xmb_front && !s_open_folder) rescan_if_installed(); /* 0.4.1: the pass has stopped */
     if (s_roms_rescan && !s_open_folder) {
         s_roms_rescan = 0;
         s_ux0_dirs = -2;
@@ -8579,19 +8589,24 @@ static const char *const k_ra_icon[ROM_CONSOLES] = {
  * pass ran, 2.8 s at worst), not within 0.5 s of a button, touch or stick
  * input: the card and the UI thread are the user's while they scroll. A
  * wait is cut at 3 s so a held direction can't stop the pass for good. */
-static void bg_wait(void) {
-    while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+/* 0.4.1 (user: a game installed with VitaShell never showed; log: the pass
+ * still ran at every return home, so the install check was skipped all
+ * session): the rescan asks the pass to stop; bg_wait() then returns 1 and
+ * every loop breaks out at its next item */
+static int bg_wait(void) {
+    while (!s_xmb_front && !s_cache_stop) sceKernelDelayThread(250 * 1000);
     uint64_t t0 = now_us();
     int waited = 0;
-    while (now_us() - s_input_t < 500000 && now_us() - t0 < 3000000) sceKernelDelayThread(50 * 1000), waited = 1;
+    while (!s_cache_stop && now_us() - s_input_t < 500000 && now_us() - t0 < 3000000) sceKernelDelayThread(50 * 1000), waited = 1;
     static int logged;
     if (waited && !logged++) xs_log("cache: background icon work held while buttons are pressed (B2)");
+    return s_cache_stop;
 }
 static void console_icons_pass(void) {
     int own = 0, ra = 0, none = 0;
     for (int c = 0; c < NCORES; c++) {
         if (!s_rom_seen[c]) continue;
-        bg_wait();
+        if (bg_wait()) break;
         char p[128], name[16], cp[48];
         SceIoStat st, cst;
         sceClibSnprintf(name, sizeof name, "con_%d.png", c);
@@ -8622,7 +8637,7 @@ static void rom_icons_pass(void) {
     int found = 0, made = 0, big = 0;
     for (int i = 0; i < s_app_count; i++) {
         if (s_apps[i].system != 3) continue;
-        bg_wait();
+        if (bg_wait()) break;
         int k = s_rom_of[i];
         char p[ROM_PATH + 8], name[32];
         sceClibSnprintf(p, sizeof p, "%s", rom_path(k));
@@ -8671,13 +8686,19 @@ static int cache_thread(SceSize, void *) {
         uint64_t t = now_us();
         for (int i = 0; i < s_app_count; i++)
             if (s_apps[i].system != 3 && sys_ps3_name(i)) {
-                bg_wait();
+                if (bg_wait()) break;
                 icon_src_path(i, path, sizeof path);
                 icon_cache_name(i, name, sizeof name);
                 sys_icon_copy(i, path, name);
                 n_sys++, made++;
             }
         xs_log("cache: %d Sony app icons ready first, %u ms (before the games, every boot)", n_sys, (unsigned)((now_us() - t) / 1000));
+    }
+    if (s_cache_stop) { /* the app rescan asked: it starts a new pass after it */
+        s_cache_stop = 0;
+        xs_log("cache: icon pass stopped for the app rescan");
+        s_cache_done = 1;
+        return sceKernelExitDeleteThread(0);
     }
     if (!picked && cache_done_load()) {
         s_cache_skipped = 1;
@@ -8698,7 +8719,7 @@ static int cache_thread(SceSize, void *) {
         for (int i = 0; i < s_app_count; i++) {
             /* only while the XMB is in front: a conversion takes ~130 KB of
              * SceShell's heap for a moment, never while an app is starting */
-            bg_wait();
+            if (bg_wait()) break;
             if (s_apps[i].system == 3) continue; /* ROMs: no icon */
             if (pass == 0) {
                 icon_src_path(i, path, sizeof path);
@@ -8722,6 +8743,12 @@ static int cache_thread(SceSize, void *) {
             made++;
             sceKernelDelayThread(2000); /* stay out of the UI's way */
         }
+    if (s_cache_stop) { /* stopped part way: not marked done, the next pass picks up the rest */
+        s_cache_stop = 0;
+        xs_log("cache: icon pass stopped for the app rescan");
+        s_cache_done = 1;
+        return sceKernelExitDeleteThread(0);
+    }
     cache_done_save();
     if (s_cards_relang) write_file(CACHE_DIR "lang.txt", la_lang(), sceClibStrnlen(la_lang(), 8)), s_cards_relang = 0;
     { /* its own id, not 0 (0 read 239 KB free of 64) */
