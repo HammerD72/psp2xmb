@@ -2001,6 +2001,7 @@ static int icon_distance(int app) {
 /* Main-thread icon loads (file read + decode) are the scroll hitches: at most
  * one per frame, none while the list moves. layout_items sets the budget. */
 static int s_icon_budget;
+static uint64_t s_icon_until; /* B1 (0.3.5): decodes this frame only until this time (3 ms after the first) */
 static uint64_t s_icon_hold_until; /* no icon loads before this (just back home) */
 static graph::SurfacePool *surface_pool(void);
 #define ICON_BYTES (16 * 1024) /* one 64x64 RGBA icon in the pool */
@@ -2131,7 +2132,7 @@ static graph::Surface *app_icon(int app) {
     icon_cache_name(app, cache, sizeof cache);
     if (icon_bad(app)) s_icon_surf[victim] = intrusive_ptr<graph::Surface>();
     else {
-        if (s_icon_budget <= 0) { /* no decode this frame: start the file read now, so it is ready when one comes */
+        if (s_icon_budget <= 0 || now_us() > s_icon_until) { /* no decode this frame: start the file read now, so it is ready when one comes */
             uint8_t *pb = NULL;
             int ps = 0;
             pf_take(app, cache, &pb, &ps, 0);
@@ -2403,9 +2404,16 @@ static void layout_items(void) {
     /* moving: one every other frame (p42: a decode is 2.5-6 ms of a 16 ms
      * frame), so rows coming on screen get their icon during the scroll */
     static unsigned parity;
-    s_icon_budget = fabs_(s_item_scroll - last_scroll) < 0.01f ? (s_gxt_ok && !s_gxt_bad ? 3 : 1) : (++parity & 1); /* still: 3 gxt icons a frame (~0.3 ms each), 1 PNG */
+    /* B1 (0.3.5, test 320: an uncached icon waited 305 ms on average, the
+     * last of 9 new rows 18 frames at 1 PNG per 2 frames): decodes by time,
+     * as many as fit in 3 ms of the frame (a 64 px PNG ~1-2 ms), at most 4
+     * still and 3 while the list moves; the first always runs */
+    int moving = fabs_(s_item_scroll - last_scroll) >= 0.01f;
+    (void)parity;
+    s_icon_budget = moving ? 3 : 4;
+    s_icon_until = now_us() + 3000;
     static int moving_logged;
-    if (!moving_logged && s_icon_budget && fabs_(s_item_scroll - last_scroll) >= 0.01f) moving_logged = 1, xs_log("scroll: icons load while the list moves (1 per 2 frames, file reads queued ahead)");
+    if (!moving_logged && s_icon_budget && fabs_(s_item_scroll - last_scroll) >= 0.01f) moving_logged = 1, xs_log("scroll: icons load while the list moves (up to 3 a frame within 3 ms, file reads queued ahead)");
     /* just back home (switcher, an app): SceShell is still loading its own
      * pages and an icon read then took 442 ms (p16 log); wait 0.8 s */
     if (now_us() < s_icon_hold_until) s_icon_budget = 0;
