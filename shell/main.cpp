@@ -7624,6 +7624,19 @@ static void frame(void *arg) {
         s_lt_sum += lt;
         if (lt > s_lt_worst) s_lt_worst = lt, s_lt_worst_icons = s_icon_loads - il0;
         if (lt > 8000) s_lt_over8++;
+        /* test 318 (frozen at 125%): layout cost per Menu size, 300 frames, once each */
+        static int ft_logged[3], ft_n, ft_opt = -1;
+        static unsigned ft_sum, ft_worst;
+        if (ft_opt != s_ui_opt) ft_opt = s_ui_opt, ft_n = 0, ft_sum = ft_worst = 0; /* a size change starts the count again */
+        if (!ft_logged[s_ui_opt]) {
+            ft_n++, ft_sum += lt;
+            if (lt > ft_worst) ft_worst = lt;
+            if (ft_n >= 300) {
+                ft_logged[s_ui_opt] = 1;
+                xs_log("frame time: layout at menu size x%d%% avg %u us, worst %u us over %d frames", (int)(s_ui * 100.0f + 0.5f), ft_sum / ft_n, ft_worst, ft_n);
+                ft_n = 0, ft_sum = ft_worst = 0;
+            }
+        } else ft_n = 0, ft_sum = ft_worst = 0;
     }
     update_background();
     if (s_show_next && ++s_show_next > 2) {
