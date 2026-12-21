@@ -2349,6 +2349,30 @@ static float text_sharp(ui::Text *t, float *base, float f, float w, float h, flo
     }
     return fe;
 }
+/* user (icons slower at PSP size?): from a row bound without its icon to
+ * the icon on it, per Menu size, the first 60 rows each (log only). Waits
+ * over 3 s or while the XMB is hidden aren't counted (a hide in between). */
+extern volatile int s_xmb_front;
+static void icon_wait_add(uint64_t dt, int instant) {
+    static int n[3], inst[3], logged[3], opt = -1;
+    static unsigned sum[3], worst[3];
+    int o = s_ui_opt;
+    if (o < 0 || o > 2 || logged[o] || !s_xmb_front) return;
+    if (opt != o) opt = o, n[o] = inst[o] = 0, sum[o] = worst[o] = 0; /* a size change starts the count again */
+    if (!instant && dt > 3000000) return;
+    n[o]++;
+    if (instant) inst[o]++;
+    else {
+        unsigned ms = (unsigned)(dt / 1000);
+        sum[o] += ms;
+        if (ms > worst[o]) worst[o] = ms;
+    }
+    if (n[o] >= 60) {
+        logged[o] = 1;
+        int w = n[o] - inst[o];
+        xs_log("icons: wait at menu size x%d%%: %d rows, %d already cached, the other %d avg %u ms, worst %u ms", (int)(s_ui * 100.0f + 0.5f), n[o], inst[o], w, w ? sum[o] / w : 0, worst[o]);
+    }
+}
 static float s_pt_item, s_pt_sub, s_pt_label; /* the rco's sizes (19, 14, 18), read at first use */
 
 static void layout_items(void) {
@@ -2356,6 +2380,7 @@ static void layout_items(void) {
     static int bound[ITEM_SLOTS];
     static char icon_ok[ITEM_SLOTS]; /* the row shows its own app's icon */
     static uint64_t fade_t[ITEM_SLOTS]; /* PS3: a freshly read icon fades in over 150 ms */
+    static uint64_t ic_wait[ITEM_SLOTS]; /* user (icons slower at PSP size?): when the row was bound without its icon */
     static int fading;
     uint64_t tnow = now_us();
     static int init, gen = -1;
@@ -2407,6 +2432,7 @@ static void layout_items(void) {
             intrusive_ptr<graph::Surface> p(surf, true);
             s_item_icons[k]->SetTexture(p);
             icon_ok[k] = 1;
+            if (ic_wait[k]) icon_wait_add(tnow - ic_wait[k], 0), ic_wait[k] = 0;
             fade_t[k] = tnow; /* PS3: a late icon fades in (150 ms), it doesn't pop */
             s_row_ar[k] = icon_aspect(a);
             drawn = -1.0f; /* re-lay this row with the icon's own shape */
@@ -2647,6 +2673,8 @@ static void layout_items(void) {
                 if (t) t->SetString(paf::wstring(s_apps[i].title));
                 graph::Surface *surf = ic ? app_icon(i) : NULL;
                 icon_ok[k] = surf || icon_bad(i);
+                ic_wait[k] = icon_ok[k] ? 0 : tnow;
+                if (surf) icon_wait_add(0, 1);
                 if (surf && s_icon_fresh) fade_t[k] = tnow; /* just read: fade in; already cached: there at once */
                 s_row_ar[k] = surf ? icon_aspect(i) : 1.0f;
                 if (ic && surf) {
