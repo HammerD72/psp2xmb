@@ -6706,25 +6706,53 @@ static int on_home_page(void) {
  * while the XMB owns input: no SetActivate (rule 11), no DisableEvent (its
  * inline code also turns focus off). Our touch reads the panel directly. */
 /* issue #36: L1/R1 on the XMB also reached SceShell, which slid its strip
- * to an open app's LiveArea. paf's pad mask keeps L and R from SceShell
- * while the XMB owns input (our own reads use sceCtrl directly, unmasked);
- * PS and everything else untouched. GetMask's meaning (keys on or keys off)
- * is read from its value, never guessed: unknown, left alone. */
-static void pad_shoulders(int owned) {
-    static int off, style; /* style 1: mask = keys on, 2: mask = keys off, -1: unknown */
+ * to an open app's LiveArea (our own reads use sceCtrl directly). */
+/* issue #36: see pad_shoulders */
+static volatile int s_pad_owned;
+static volatile unsigned s_pad_cut, s_pad_calls, s_pad_seen; /* filtered, all readings, every bit seen in them */
+static inputdevice::pad::DeviceHandler s_pad_prev;
+static void pad_filter(inputdevice::pad::Data *d) {
+    if (s_pad_prev) s_pad_prev(d);
+    s_pad_calls++;
+    if (d) s_pad_seen |= d->paddata;
     const uint32_t lr = inputdevice::pad::Data::PAD_L | inputdevice::pad::Data::PAD_R;
-    if (owned == off) return;
-    uint32_t m = inputdevice::pad::GetMask();
-    if (!style) {
-        style = (m & lr) == lr ? 1 : m == 0 ? 2 : -1;
-        xs_log("pad: SceShell's mask 0x%X, %s (issue #36)", (unsigned)m, style == 1 ? "keys on: L/R cleared while the XMB is up" : style == 2 ? "keys off: L/R set while the XMB is up" : "unknown: L/R left to SceShell");
+    if (d && s_pad_owned && (d->paddata & lr)) d->paddata &= ~lr, s_pad_cut++;
+}
+static void pad_shoulders(int owned) {
+    /* test 318: the pad mask is SceShell's own too (it saves and restores it:
+     * 0xC00 put back after a launch, 0x800 set by itself), so psp2xmb's bits
+     * could be kept by SceShell and left L/R dead on LiveAreas. Now nothing is
+     * stored anywhere: paf's device handler gets each pad reading, and L/R are
+     * cleared from it only while the XMB owns input. The handler that was
+     * there runs first (it may be the reader itself). */
+    static int installed, checked, held, was;
+    if (installed < 0) return; /* taken out: SceShell's pad as it was */
+    if (!installed) {
+        installed = 1;
+        s_pad_prev = inputdevice::pad::SetDeviceHandler(pad_filter);
+        xs_log("pad: L/R filter in paf's pad handler (handler before: %s, issue #36)", s_pad_prev ? "chained" : "none");
     }
-    if (style < 0) return;
-    off = owned;
-    uint32_t n = (style == 1) == !!owned ? m & ~lr : m | lr;
-    inputdevice::pad::SetMask(n);
-    static int logged;
-    if (logged++ < 4) xs_log("pad: L/R %s SceShell (mask 0x%X -> 0x%X, issue #36)", owned ? "kept from" : "given back to", (unsigned)m, (unsigned)n);
+    /* With no handler before, ours might be the reader itself (paf then gets
+     * empty readings: SceShell deaf). Checked live: buttons held on 30 frames
+     * while every reading was empty -> taken out at once, logged */
+    if (!checked) {
+        SceCtrlData pad;
+        sce_paf_memset(&pad, 0, sizeof pad);
+        sceCtrlPeekBufferPositive(0, &pad, 1);
+        if (s_pad_seen) checked = 1, xs_log("pad: paf's readings reach the filter with buttons in them (%u so far): safe (issue #36)", s_pad_calls);
+        else if (pad.buttons & 0x0001F3F9u && s_pad_calls && ++held >= 30) {
+            inputdevice::pad::SetDeviceHandler(s_pad_prev);
+            installed = -1, s_pad_owned = 0;
+            xs_log("pad: buttons held but paf's readings empty: the handler is its reader, filter taken out (issue #36)");
+            return;
+        }
+    }
+    s_pad_owned = owned;
+    if (owned != was) {
+        was = owned;
+        static int logs;
+        if (owned && logs++ < 8) xs_log("pad: L/R kept from SceShell while the XMB is up (%u readings filtered so far, issue #36)", s_pad_cut);
+    }
 }
 
 static void strip_touch(int owned) {
