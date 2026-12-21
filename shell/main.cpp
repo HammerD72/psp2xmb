@@ -6678,6 +6678,28 @@ static int on_home_page(void) {
  * (user, locked.md). Only the strip's and home page's touch bit is masked
  * while the XMB owns input: no SetActivate (rule 11), no DisableEvent (its
  * inline code also turns focus off). Our touch reads the panel directly. */
+/* issue #36: L1/R1 on the XMB also reached SceShell, which slid its strip
+ * to an open app's LiveArea. paf's pad mask keeps L and R from SceShell
+ * while the XMB owns input (our own reads use sceCtrl directly, unmasked);
+ * PS and everything else untouched. GetMask's meaning (keys on or keys off)
+ * is read from its value, never guessed: unknown, left alone. */
+static void pad_shoulders(int owned) {
+    static int off, style; /* style 1: mask = keys on, 2: mask = keys off, -1: unknown */
+    const uint32_t lr = inputdevice::pad::Data::PAD_L | inputdevice::pad::Data::PAD_R;
+    if (owned == off) return;
+    uint32_t m = inputdevice::pad::GetMask();
+    if (!style) {
+        style = (m & lr) == lr ? 1 : m == 0 ? 2 : -1;
+        xs_log("pad: SceShell's mask 0x%X, %s (issue #36)", (unsigned)m, style == 1 ? "keys on: L/R cleared while the XMB is up" : style == 2 ? "keys off: L/R set while the XMB is up" : "unknown: L/R left to SceShell");
+    }
+    if (style < 0) return;
+    off = owned;
+    uint32_t n = (style == 1) == !!owned ? m & ~lr : m | lr;
+    inputdevice::pad::SetMask(n);
+    static int logged;
+    if (logged++ < 4) xs_log("pad: L/R %s SceShell (mask 0x%X -> 0x%X, issue #36)", owned ? "kept from" : "given back to", (unsigned)m, (unsigned)n);
+}
+
 static void strip_touch(int owned) {
     static ui::Widget *w[2];
     static uint32_t saved[2];
@@ -7286,6 +7308,7 @@ static void frame(void *arg) {
             log_mem("no home", 1);
         }
         /* the status bar lives on: give it its input back */
+        pad_shoulders(0); /* L/R back to SceShell (issue #36) */
         statusbar_quiet(0, 0);
         s_input_owned = 0;
         statusbar_fade(0);
@@ -7444,6 +7467,7 @@ static void frame(void *arg) {
         }
     }
     strip_touch(owned);
+    pad_shoulders(owned);
     if (s_strip_snap) { /* a sideways drag on the XMB moved SceShell's strip: back home (at most every 100 ms) */
         static uint64_t snap_t;
         s_strip_snap = 0;
