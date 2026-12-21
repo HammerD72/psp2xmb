@@ -74,7 +74,7 @@ static volatile int s_log_len, s_log_lock, s_log_dropped;
 static int s_log_verbose;
 static int log_important(const char *l) {
     static const char *const k[] = {"fail", "error", "crash", "cannot", "missing", "not loaded", "disabled",
-                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "console icons:", "storage:", "system info:", "keyboard:", "notif", "issue #"};
+                                    "X gate", "####", "boot:", "crash", " 0x8", "dropped", "custom category", "store row", "ps: switcher", "ps: store", "folder crumb", "focus: home", "triangle menu", "status bar: taps", "oled:", "launch:", "focus: LiveArea", "pool:", "cards:", "icon style", "not converted yet", "own shape", "ps1:", "icons:", "cache:", "apps:", "names.txt:", "stack:", "mem:", "custom icon:", "rom icons:", "console icons:", "storage:", "system info:", "keyboard:", "notif", "issue #", "text:", "pad:"};
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++)
         if (sceClibStrstr(l, k[i])) return 1;
     return 0;
@@ -414,6 +414,7 @@ struct App {
     char id[10];
     char cat;     /* XMB category it is listed under */
     char system;  /* from vs0:app (system app) */
+    char dev;     /* 0 ux0:app, 1 ur0:app, 2 gro0:app (game card) */
     char user_cat; /* category the user moved it to, or -1 */
     char hidden;   /* hidden by the user (Options > Hide) */
     char icon_failed, bg_failed, card_failed; /* don't retry images that won't load */
@@ -523,6 +524,7 @@ static int s_icon_restart; /* back to PS3 from the theme folder: shown after a r
 static int s_icon_set; /* XMB Settings > Theme > Icons: 0 the built-in PS3 icons (rco), 1 the theme folder's files */
 static void load_theme_icons(void);
 static void cat_hd_update(void);
+static int s_cat_hd_gen; /* bumped whenever a category icon's texture changes (its 128 px copy in or out) */
 static void glow_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
 #define CFG_ROWS 30 /* + Menu size (29) */ /* + Switcher shortcuts (28, issue #23) */ /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
@@ -728,7 +730,20 @@ static int homebrew_cat(const char *id, const wchar_t *t) {
 }
 
 void w_copy(wchar_t *d, int n, const wchar_t *a);
-static void scan_dir(const char *base, int system, Scratch &sfo, int limit) {
+static const char *const k_app_dirs[3] = {"ux0:app", "ur0:app", "gro0:app"};
+static int s_ur0_dirs, s_gro0_dirs; /* folders in ur0:app / gro0:app (room in the table) */
+static char s_gro0_id[10]; /* the game card's title ID at the last scan ("" = no card) */
+/* the card's game: the first folder in gro0:app, "" with no card */
+static void gro0_id(char *out) {
+    out[0] = 0;
+    SceUID d = sceIoDopen("gro0:app");
+    if (d < 0) return;
+    SceIoDirent e;
+    sce_paf_memset(&e, 0, sizeof e);
+    if (sceIoDread(d, &e) > 0 && SCE_S_ISDIR(e.d_stat.st_mode)) sceClibStrncpy(out, e.d_name, 9), out[9] = 0;
+    sceIoDclose(d);
+}
+static void scan_dir(const char *base, int system, Scratch &sfo, int limit, int dev = 0) {
     SceUID d = sceIoDopen(base);
     if (d < 0) {
         xs_log("apps: cannot open %s 0x%08X", base, d);
@@ -770,6 +785,13 @@ static void scan_dir(const char *base, int system, Scratch &sfo, int limit) {
         if (!got && system && !sceClibStrncmp(a->id, "NPXS10007", 9)) w_copy(a->title, 64, L"Welcome Park"), got = 1;
         if (!got && system && !sceClibStrncmp(a->id, "NPXS10008", 9)) w_copy(a->title, 64, L"Trophy Collection"), got = 1;
         if (system && (!sceClibStrncmp(a->id, "NPXS10007", 9) || !sceClibStrncmp(a->id, "NPXS10008", 9))) xs_log("apps: %s listed by title ID (title %s)", a->id, got ? "ok" : "none");
+        if (dev) { /* user (VitaDeploy missing): ur0:app installs and the game card; untitled folders there aren't apps */
+            if (!got) continue;
+            int dup = 0;
+            for (int j = 0; j < s_app_count && !dup; j++)
+                if (!s_apps[j].system && !sceClibMemcmp(s_apps[j].id, a->id, 9)) dup = 1;
+            if (dup) continue; /* in ux0:app too: listed once */
+        }
         if (!got) {
             if (system) continue; /* background services have no title: not apps */
             utf8_to_w(a->id, 9, a->title, 64);
@@ -783,6 +805,7 @@ static void scan_dir(const char *base, int system, Scratch &sfo, int limit) {
             if (dup) continue;
         }
         a->system = (char)system;
+        a->dev = (char)dev;
         a->user_cat = -1;
         a->cat = (char)(system ? system_cat(a->title) : homebrew_cat(a->id, a->title));
         s_app_count++;
@@ -1603,12 +1626,13 @@ static void icons_boot_check(void);
  * ux0:app folder's name and modified time; while nothing was installed,
  * updated or removed, boot reads that one file instead of 54 param.sfo files */
 #define APPS_CACHE "ux0:data/psp2xmb/apps.bin"
-#define APPS_CACHE_MAGIC 0x32505841u /* "AXP2": rescan once so Welcome Park and Trophies join */
+#define APPS_CACHE_MAGIC 0x33505841u /* "AXP3": rescan once so ur0:app and game card apps join */
 static uint32_t apps_key(void) {
     uint32_t h = 2166136261u;
     /* ux0:patch too: a game update changes the version shown (issue #10) */
-    static const char *const dirs[2] = {"ux0:app", "ux0:patch"};
-    for (int di = 0; di < 2; di++) {
+    /* ur0:app and gro0:app too: an install there, or a card put in or taken out, rescans */
+    static const char *const dirs[4] = {"ux0:app", "ux0:patch", "ur0:app", "gro0:app"};
+    for (int di = 0; di < 4; di++) {
         SceUID d = sceIoDopen(dirs[di]);
         if (d < 0) {
             if (!di) return 0;
@@ -1703,7 +1727,9 @@ static void scan_apps(void) {
        * there were any) */
         if (s_vs0_dirs < 0) s_vs0_dirs = count_dirs("vs0:app");
         int vs0 = s_vs0_dirs;
-        int cap = (s_ux0_dirs > 0 ? s_ux0_dirs : 0) + (vs0 > 0 ? vs0 : 32) + 1 + 16;
+        s_ur0_dirs = count_dirs("ur0:app"), s_gro0_dirs = count_dirs("gro0:app");
+        gro0_id(s_gro0_id);
+        int cap = (s_ux0_dirs > 0 ? s_ux0_dirs : 0) + (s_ur0_dirs > 0 ? s_ur0_dirs : 0) + (s_gro0_dirs > 0 ? s_gro0_dirs : 0) + (vs0 > 0 ? vs0 : 32) + 1 + 16;
         int was = s_app_cap;
         apps_grow(cap, 0); /* no heap: the old table (if any) stays */
         if (s_app_cap != was)
@@ -1717,7 +1743,7 @@ static void scan_apps(void) {
     if (dropped)
         xs_log("apps: deleted game dropped from apps.bin (no rescan), %d left, %d ms", s_app_count, (int)((now_us() - t0) / 1000));
     else if (key && apps_cache_load(key))
-        xs_log("apps: %d from apps.bin (nothing in ux0:app changed), %d ms", s_app_count, (int)((now_us() - t0) / 1000));
+        xs_log("apps: %d from apps.bin (nothing installed, removed or swapped), %d ms", s_app_count, (int)((now_us() - t0) / 1000));
     else {
         Scratch sfo(8192); /* param.sfo reads, freed after the scan */
         if (!sfo.p) return;
@@ -1725,12 +1751,10 @@ static void scan_apps(void) {
         int room = s_app_cap - (s_vs0_dirs > 0 ? s_vs0_dirs : 32) - 1;
         scan_dir("ux0:app", 0, sfo, room);
         if (s_app_count >= room) xs_log("apps: ux0:app stopped at %d of %d folders, room kept for vs0:app", s_app_count, s_ux0_dirs);
+        if (s_ur0_dirs > 0) scan_dir("ur0:app", 0, sfo, room, 1);
+        if (s_gro0_dirs > 0) scan_dir("gro0:app", 0, sfo, room, 2);
+        else xs_log("apps: no game card (gro0:app)");
         scan_dir("vs0:app", 1, sfo, s_app_cap);
-        { /* test 308: Welcome Park never showed: is its folder there at all? */
-            SceIoStat st;
-            int v = sceIoGetstat("vs0:app/NPXS10007", &st) >= 0, u = sceIoGetstat("ux0:app/NPXS10007", &st) >= 0;
-            xs_log("apps: Welcome Park (NPXS10007) folder: vs0:app %s, ux0:app %s", v ? "yes" : "no", u ? "yes" : "no");
-        }
         if (key && s_app_count < s_app_cap) apps_cache_save(key);
         else key = 0;
         xs_log("apps: %d scanned from param.sfo, %d ms, saved to apps.bin", s_app_count, (int)((now_us() - t0) / 1000));
@@ -1973,6 +1997,7 @@ static int icon_distance(int app) {
 /* Main-thread icon loads (file read + decode) are the scroll hitches: at most
  * one per frame, none while the list moves. layout_items sets the budget. */
 static int s_icon_budget;
+static uint64_t s_icon_until; /* B1 (0.3.5): decodes this frame only until this time (3 ms after the first) */
 static uint64_t s_icon_hold_until; /* no icon loads before this (just back home) */
 static graph::SurfacePool *surface_pool(void);
 #define ICON_BYTES (16 * 1024) /* one 64x64 RGBA icon in the pool */
@@ -2103,7 +2128,7 @@ static graph::Surface *app_icon(int app) {
     icon_cache_name(app, cache, sizeof cache);
     if (icon_bad(app)) s_icon_surf[victim] = intrusive_ptr<graph::Surface>();
     else {
-        if (s_icon_budget <= 0) { /* no decode this frame: start the file read now, so it is ready when one comes */
+        if (s_icon_budget <= 0 || now_us() > s_icon_until) { /* no decode this frame: start the file read now, so it is ready when one comes */
             uint8_t *pb = NULL;
             int ps = 0;
             pf_take(app, cache, &pb, &ps, 0);
@@ -2272,10 +2297,92 @@ static void con_release(void) {
     for (int c = 0; c < ROM_CONSOLES; c++) s_con_tex[c] = intrusive_ptr<graph::Surface>();
     s_con_n = 0;
 }
+/* Menu size, sharp text (user, 0.3.4: Large/PSP text blurry): the text was
+ * drawn at the rco's size and stretched by SetScale (1.42x on the selected
+ * title at PSP). Now at Large/PSP it is drawn at its size x f points in a
+ * box f times bigger and scaled by 1/f: shrunk, never stretched. Same look
+ * and layout, sharp glyphs; the glyphs live in paf's font cache, not the
+ * texture pool. Points are per character in paf and SetString puts the
+ * rco's back, so both ends are checked on every pass. Normal (f 1): the
+ * rco's size, nothing set. Returns the divisor for SetScale. */
+/* test 318 (frozen XMB at 125%, first screen 1184 ms): the points are set
+ * only when they differ by more than half a point (a size paf stores a
+ * little differently matched never: set again every frame), and one set
+ * that doesn't stick turns sharp text off for that kind (stretched as
+ * before, logged once) */
+static float pt_diff(float a, float b) { return a > b ? a - b : b - a; }
+static float text_sharp(ui::Text *t, float *base, float f, float w, float h, float *last) {
+    if (!t) return 1.0f;
+    uint32_t n = 0;
+    if (*base < 0.0f) { /* off: -base is the rco's size (odd read: -1, nothing to put back) */
+        if (*last != 1.0f) { /* this one was enlarged: its points and box back */
+            *last = 1.0f, t->SetSize(w, h, 0.0f);
+            t->GetLength(n);
+            if (n && -*base >= 8.0f) t->SetStyleAttribute(graph::TextStyleAttribute_Point, 0, n, -*base);
+        }
+        return 1.0f;
+    }
+    t->GetLength(n);
+    if (*base == 0.0f) { /* the rco's size, read once from the text itself */
+        if (!n) return 1.0f;
+        float b = 0.0f;
+        t->GetStyleAttribute(graph::TextStyleAttribute_Point, 0, b);
+        *base = b >= 8.0f && b <= 40.0f ? b : -1.0f;
+        xs_log("text: rco size %d pt read, %s", (int)b, *base > 0.0f ? "sharp at Large/PSP" : "odd, left stretched");
+        if (*base < 0.0f) return 1.0f;
+    }
+    float pt = f > 1.001f ? snapf(*base * f) : *base, fe = pt / *base;
+    if (n) {
+        float a = 0.0f, z = 0.0f;
+        t->GetStyleAttribute(graph::TextStyleAttribute_Point, 0, a);
+        t->GetStyleAttribute(graph::TextStyleAttribute_Point, n - 1, z);
+        if (pt_diff(a, pt) > 0.5f || pt_diff(z, pt) > 0.5f) {
+            t->SetStyleAttribute(graph::TextStyleAttribute_Point, 0, n, pt);
+            float c = 0.0f;
+            t->GetStyleAttribute(graph::TextStyleAttribute_Point, 0, c);
+            if (pt_diff(c, pt) > 0.5f) { /* didn't stick: this kind stays stretched */
+                xs_log("text: %d pt set, %d pt read back: doesn't stick, left stretched", (int)pt, (int)c);
+                t->SetStyleAttribute(graph::TextStyleAttribute_Point, 0, n, *base);
+                *base = -*base; /* off, the size kept for the others of this kind */
+                if (*last != 1.0f) *last = 1.0f, t->SetSize(w, h, 0.0f);
+                return 1.0f;
+            }
+        }
+    }
+    if (fe != *last) {
+        *last = fe, t->SetSize(w * fe, h * fe, 0.0f);
+        static int logged = -1;
+        if (s_ui_opt != logged && fe > 1.0f) logged = s_ui_opt, xs_log("text: drawn at %d pt and shrunk, not stretched (menu size x%d%%)", (int)pt, (int)(s_ui * 100.0f + 0.5f));
+    }
+    return fe;
+}
+static float s_pt_item, s_pt_sub, s_pt_label; /* the rco's sizes (19, 14, 18), read at first use */
+
 static void layout_items(void) {
     if (s_selected != CAT_EMULATORS) con_release();
     static int bound[ITEM_SLOTS];
     static char icon_ok[ITEM_SLOTS]; /* the row shows its own app's icon */
+    /* v0.4 (user: ROMs without art showed the old low-res icon, 64 px rco art
+     * at 110 px at PSP size): a row with no icon of its own shows the selected
+     * category's icon as the category bar has it: its sharp 128 px copy once
+     * loaded. Shared, so no memory of its own. Rows still loading stay empty. */
+    static char ph[ITEM_SLOTS];
+    static int ph_gen = -1;
+    auto set_ph = [&](int k) {
+        ph[k] = 0;
+        if (!s_item_icons[k] || s_selected < 0 || !s_cat[s_selected]) return;
+        intrusive_ptr<graph::Surface> c;
+        s_cat[s_selected]->GetTexture(c);
+        if (c.get()) s_item_icons[k]->SetTexture(c), ph[k] = 1;
+    };
+    if (ph_gen != s_cat_hd_gen) { /* the 128 px copy came in (or went): the placeholders follow */
+        ph_gen = s_cat_hd_gen;
+        int n = 0;
+        for (int k = 0; k < ITEM_SLOTS; k++)
+            if (ph[k]) set_ph(k), n++;
+        static int logged;
+        if (n && logged++ < 2) xs_log("icons: %d rows without their own icon show the category icon at 128 px", n);
+    }
     static uint64_t fade_t[ITEM_SLOTS]; /* PS3: a freshly read icon fades in over 150 ms */
     static int fading;
     uint64_t tnow = now_us();
@@ -2312,9 +2419,16 @@ static void layout_items(void) {
     /* moving: one every other frame (p42: a decode is 2.5-6 ms of a 16 ms
      * frame), so rows coming on screen get their icon during the scroll */
     static unsigned parity;
-    s_icon_budget = fabs_(s_item_scroll - last_scroll) < 0.01f ? (s_gxt_ok && !s_gxt_bad ? 3 : 1) : (++parity & 1); /* still: 3 gxt icons a frame (~0.3 ms each), 1 PNG */
+    /* B1 (0.3.5, test 320: an uncached icon waited 305 ms on average, the
+     * last of 9 new rows 18 frames at 1 PNG per 2 frames): decodes by time,
+     * as many as fit in 3 ms of the frame (a 64 px PNG ~1-2 ms), at most 4
+     * still and 3 while the list moves; the first always runs */
+    int moving = fabs_(s_item_scroll - last_scroll) >= 0.01f;
+    (void)parity;
+    s_icon_budget = moving ? 3 : 4;
+    s_icon_until = now_us() + 3000;
     static int moving_logged;
-    if (!moving_logged && s_icon_budget && fabs_(s_item_scroll - last_scroll) >= 0.01f) moving_logged = 1, xs_log("scroll: icons load while the list moves (1 per 2 frames, file reads queued ahead)");
+    if (!moving_logged && s_icon_budget && fabs_(s_item_scroll - last_scroll) >= 0.01f) moving_logged = 1, xs_log("scroll: icons load while the list moves (up to 3 a frame within 3 ms, file reads queued ahead)");
     /* just back home (switcher, an app): SceShell is still loading its own
      * pages and an icon read then took 442 ms (p16 log); wait 0.8 s */
     if (now_us() < s_icon_hold_until) s_icon_budget = 0;
@@ -2331,7 +2445,7 @@ static void layout_items(void) {
             fade_t[k] = tnow; /* PS3: a late icon fades in (150 ms), it doesn't pop */
             s_row_ar[k] = icon_aspect(a);
             drawn = -1.0f; /* re-lay this row with the icon's own shape */
-        } else if (icon_bad(a)) icon_ok[k] = 1; /* keeps the placeholder */
+        } else if (icon_bad(a)) icon_ok[k] = 1, set_ph(k); /* no icon of its own: the category icon, sharp */
     }
     /* user (slow icons after a reboot): how long the first screen of icons
      * takes, from the first frame with rows bound to the last row's icon */
@@ -2501,8 +2615,10 @@ static void layout_items(void) {
             static int logged;
             if (e && !logged++) xs_log("empty list message shown");
         }
+        static float empty_fe = 1.0f;
+        float efe = text_sharp(s_empty, &s_pt_item, s_ui, ITEM_W, 44.0f, &empty_fe);
         s_empty->SetPos(snapf(ITEM_TEXT_X + ITEM_W / 2 * s_ui + xo), snapf(ITEM_SEL_Y), 0.0f);
-        s_empty->SetScale(s_ui, s_ui, 1.0f);
+        s_empty->SetScale(s_ui / efe, s_ui / efe, 1.0f);
         s_empty->SetColor(1.0f, 1.0f, 1.0f, e ? TXT_SECONDARY : 0.0f); /* secondary text */
     }
     for (int k = 0; k < ITEM_SLOTS; k++) {
@@ -2568,9 +2684,12 @@ static void layout_items(void) {
                 icon_ok[k] = surf || icon_bad(i);
                 if (surf && s_icon_fresh) fade_t[k] = tnow; /* just read: fade in; already cached: there at once */
                 s_row_ar[k] = surf ? icon_aspect(i) : 1.0f;
+                ph[k] = 0;
                 if (ic && surf) {
                     intrusive_ptr<graph::Surface> p(surf, true);
                     ic->SetTexture(p);
+                } else if (ic && icon_bad(i)) {
+                    set_ph(k); /* no icon of its own: the category icon, sharp */
                 } else if (ic && s_cat_lo && s_selected < NCAT_FIXED && s_cat_lo[s_selected].get()) {
                     ic->SetTexture(s_cat_lo[s_selected]); /* not loaded yet: the rco's 64 px category icon (never the 96 px copy, never the last app's) */
                 } else if (ic && s_cat[s_selected]) {
@@ -2615,9 +2734,11 @@ static void layout_items(void) {
         if (pos != s_item) alpha *= 1.0f - DIM_FADE * s_dim;
         if (t) {
             float ts = (1.0f + (ITEM_TEXT_ACTIVE - 1.0f) * f) * s_ui;
+            static float row_fe[ITEM_SLOTS] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+            float tfe = text_sharp(t, &s_pt_item, s_ui_opt ? ITEM_TEXT_ACTIVE * s_ui : 1.0f, ITEM_W, 44.0f, &row_fe[k]); /* the selected size: every row shrinks to its own */
             /* scaling is about the widget's centre: keep the left edge put */
             t->SetPos(snapf(ITEM_TEXT_X + ITEM_W / 2 * ts + xo), snapf(y), 0.0f);
-            t->SetScale(ts, ts, 1.0f);
+            t->SetScale(ts / tfe, ts / tfe, 1.0f);
             t->SetColor(1.0f, 1.0f, 1.0f, alpha);
         }
         if (ic) {
@@ -2649,7 +2770,9 @@ static void layout_items(void) {
                 sub_entry = i, sub_gen = s_lists_gen;
             }
             s_sub->SetPos(snapf(ITEM_TEXT_X + ITEM_W / 2 * s_ui + xo), snapf(y - 26.0f * s_ui), 0.0f);
-            s_sub->SetScale(s_ui, s_ui, 1.0f);
+            static float sub_fe = 1.0f;
+            float sfe = text_sharp(s_sub, &s_pt_sub, s_ui, ITEM_W, 26.0f, &sub_fe);
+            s_sub->SetScale(s_ui / sfe, s_ui / sfe, 1.0f);
             s_sub->SetColor(1.0f, 1.0f, 1.0f, TXT_SECONDARY * f * f); /* secondary: quieter than the title */
             sub_set = 1;
         }
@@ -2693,7 +2816,7 @@ static int app_runnable(int app) {
     if (s_apps[app].system) return 1;
     char p[64];
     SceIoStat st;
-    sceClibSnprintf(p, sizeof p, "ux0:app/%s/eboot.bin", s_apps[app].id);
+    sceClibSnprintf(p, sizeof p, "%s/%s/eboot.bin", k_app_dirs[s_apps[app].dev > 2 ? 0 : s_apps[app].dev], s_apps[app].id);
     return sceIoGetstat(p, &st) >= 0;
 }
 
@@ -3031,7 +3154,7 @@ static int folder_create(int cat, const char *name) {
             folders_changed();
             int used = 0;
             for (int j = 0; j < MAX_FOLDERS; j++) used += s_folder_name[j][0] != 0;
-            xs_log("folders: created %d, %d of %d in use (issue #30: was 16)", k + 1, used, MAX_FOLDERS);
+            if (used == 1 || used >= MAX_FOLDERS - 4) xs_log("folders: created %d, %d of %d in use (issue #30: was 16)", k + 1, used, MAX_FOLDERS); /* v0.4: the first and the last few only */
             return k + 1;
         }
     xs_log("folders: all %d in use, none created", MAX_FOLDERS);
@@ -3196,12 +3319,13 @@ static void launch_selected(void) {
 
 /* s_scroll: animated position of the bar, in icons (declared above) */
 
+static int s_label_fix; /* the label text changed: layout_bar runs once more (sharp text) */
 static void set_label(void) {
     wchar_t w[48];
     if (s_arrange == 2) w_copy(w, 48, L"<  "), w_cat_ascii(w, 48, cat_name(s_selected)), w_cat_ascii(w, 48, "  >");
     else if (s_arrange == 1) w_copy(w, 48, L"Arrange: "), w_cat_ascii(w, 48, cat_name(s_selected));
     else w_copy(w, 48, L""), w_cat_ascii(w, 48, cat_name(s_selected));
-    if (s_label) s_label->SetString(paf::wstring(w));
+    if (s_label) s_label->SetString(paf::wstring(w)), s_label_fix = 1; /* sharp text: its points again on the next pass */
 }
 
 /* Called every frame: eases the bar toward the selected category. The
@@ -3223,7 +3347,7 @@ static void layout_bar(void) {
     }
     static int drawn_arr = -1;
     if (s_arrange != drawn_arr) drawn_arr = s_arrange, drawn = -1.0f;
-    if (s_scroll == drawn && s_dim == drawn_dim && fa == drawn_fa) return; /* nothing moved: leave the widgets alone */
+    if (s_scroll == drawn && s_dim == drawn_dim && fa == drawn_fa && !s_label_fix) return; /* nothing moved: leave the widgets alone */
     drawn = s_scroll;
     drawn_dim = s_dim;
     drawn_fa = fa;
@@ -3256,7 +3380,10 @@ static void layout_bar(void) {
      * their icons (the art sits right of centre: Game +1.5 px, Utilities +3) */
     static const signed char k_label_dx[NCAT_FIXED] = {0, 0, 0, 0, 2, 2, 3, 2};
     float ldx = s_selected >= 0 && s_selected < NCAT_FIXED ? (float)k_label_dx[s_selected] : 0.0f;
-    if (s_label) s_label->SetPos(snapf(SEL_X + ldx), snapf(CAT_LABEL_Y), 0.0f), s_label->SetScale(s_ui, s_ui, 1.0f), s_label->SetColor(1.0f, 1.0f, 1.0f, 1.0f - fa);
+    static float label_fe = 1.0f;
+    float lfe = text_sharp(s_label, &s_pt_label, s_ui, 300.0f, 40.0f, &label_fe);
+    s_label_fix = 0;
+    if (s_label) s_label->SetPos(snapf(SEL_X + ldx), snapf(CAT_LABEL_Y), 0.0f), s_label->SetScale(s_ui / lfe, s_ui / lfe, 1.0f), s_label->SetColor(1.0f, 1.0f, 1.0f, 1.0f - fa);
     static int ldx_logged;
     if (ldx > 0.0f && !ldx_logged++) xs_log("category label: %s nudged %d px right", cat_name(s_selected), (int)ldx);
     /* breadcrumb (user): the folder icon keeps the focused row's size and
@@ -3544,7 +3671,7 @@ static int menu_actions(int *a) {
     /* user (v0.2): own icon, for games and apps (Sony's keep their PS3 icons) */
     if (!s_opt_folder && s_opt_app >= 0 && s_apps[s_opt_app].system < 2 && !sys_ps3_name(s_opt_app)) a[n++] = A_ICON;
     /* ux0:app games and homebrew only, never Sony's apps or the suspended one */
-    if (!s_opt_folder && s_opt_app >= 0 && s_apps[s_opt_app].system == 0 && s_opt_app != s_running_app) a[n++] = A_DELETE;
+    if (!s_opt_folder && s_opt_app >= 0 && s_apps[s_opt_app].system == 0 && !(s_opt_app < s_app_count && s_apps[s_opt_app].dev == 2) && s_opt_app != s_running_app) a[n++] = A_DELETE; /* not a game card's game */
     /* user: a custom category can be deleted from the XMB itself */
     if (!s_open_folder && s_selected >= NCAT_FIXED && cat_exists(s_selected)) a[n++] = A_DEL_CAT;
     return n;
@@ -3873,9 +4000,17 @@ static void start_cache_thread(void);
 static void rescan_if_installed(void) {
     if (!s_app_count || !s_cache_done) return;
     int n = count_dirs("ux0:app");
-    if (n < 0 || n == s_ux0_dirs) return;
+    /* test 320 review: back home, ur0:app installs and a card put in, taken
+     * out or swapped are seen too (were: only at the next boot) */
+    int nu = count_dirs("ur0:app");
+    char card[10];
+    gro0_id(card);
+    if (n >= 0 && n == s_ux0_dirs && (nu < 0 || nu == s_ur0_dirs) && !sceClibStrncmp(card, s_gro0_id, 10)) return;
+    if (n < 0) return;
+    if (nu != s_ur0_dirs || sceClibStrncmp(card, s_gro0_id, 10))
+        xs_log("apps: ur0:app %d -> %d folders, game card %s -> %s, scanning again", s_ur0_dirs, nu, s_gro0_id[0] ? s_gro0_id : "none", card[0] ? card : "none");
     if (s_ux0_dirs == -2) xs_log("apps: lists again (%d folders in ux0:app)", n);
-    else xs_log("apps: ux0:app changed (%d -> %d folders), scanning again", s_ux0_dirs, n);
+    else if (n != s_ux0_dirs) xs_log("apps: ux0:app changed (%d -> %d folders), scanning again", s_ux0_dirs, n);
     if (s_opt_open) opt_close();
     save_state(); /* folder contents by title ID: indexes move */
     int sel = s_selected, it = s_item;
@@ -4228,13 +4363,14 @@ static void tick_row(ui::Text *t, int k, int want, float bw) {
     if (want) {
         math::v2 b;
         on = t->GetBounds(b) >= 0 && b.extract_x() >= bw - 0.5f; /* at least the box: cut there */
-        static int logged;
-        if (logged < 6) logged++, xs_log("triangle menu: ticker row %d, text %d px in a %d px box: %s", k, (int)b.extract_x(), (int)bw, on ? "scrolls" : "fits");
+        static int logged, last_k = -1, last_w = -1; /* test 320: the same row 6 times: only when it changes */
+        int tw = (int)b.extract_x();
+        if (logged < 6 && (k != last_k || tw != last_w)) logged++, last_k = k, last_w = tw, xs_log("triangle menu: ticker row %d, text %d px in a %d px box: %s", k, tw, (int)bw, on ? "scrolls" : "fits");
     }
     if (on && !(s_tick >> k & 1)) {
         int e = t->StartAutoScroll(ui::Text::SCROLL_TYPE_HORIZONTAL);
         static int logged;
-        if (logged < 3) logged++, xs_log("triangle menu: ticker started on row %d: 0x%08X", k, e);
+        if (e < 0 && logged < 3) logged++, xs_log("triangle menu: ticker failed on row %d: 0x%08X", k, e); /* test 320: only a failure is news */
         s_tick |= 1u << k;
     } else if (!on && (s_tick >> k & 1)) {
         t->StopAutoScroll();
@@ -5745,6 +5881,7 @@ static uint64_t s_bounce_t;
 /* PS3 idle dim: after 30 s without input the icons and text fade out and
  * only the wave moves; the press that wakes it does nothing else */
 static uint64_t s_last_input;
+volatile uint64_t s_input_t; /* B2 (0.3.5): the last button, touch or stick input on the XMB */
 static int s_idle, s_idle_swallow;
 static ui::Widget *s_root;
 static void idle_tick(int active) {
@@ -6021,6 +6158,7 @@ static void handle_input(void) {
         if (any) {
             if (s_idle) s_idle = 0, s_idle_swallow = 1, xs_log("idle: woken");
             s_last_input = now_us();
+            s_input_t = s_last_input;
         }
         if (s_idle_swallow) {
             if (any) return;
@@ -6271,7 +6409,6 @@ static void notif_tick(void) {
     static int tx, ty;
     if (release && --release == 0 && env) {
         ui::wutil::PostTouchScreenEvent(env, ui::EV_TOUCH_RELEASE, inputdevice::touchscreen::Data::STATE_RELEASE, tx, ty, 0, 0);
-        xs_log("notifications: bubble tap released");
     }
     if (!s_notif) {
         frames = 0;
@@ -6561,6 +6698,15 @@ static int on_home_page(void) {
         static int was_vis;
         static uint64_t off_t;
         uint64_t t = now_us();
+        /* issue #35 (XMB over the cards, QLInstaller's shortcuts in the row):
+         * a row once slow to hide was dropped for the whole session and the
+         * PS-press guesses took over, the ones that drew the XMB over the
+         * cards. Now it is dropped only until SceShell hides it again: from
+         * then on it is the switcher signal again */
+        if (s_row_bad && was_vis && !s_row_vis) {
+            s_row_bad = 0, off_t = 0, s_ps_switch = 0;
+            xs_log("ps: store row hidden again, used as the switcher signal again (issue #35)");
+        }
         if (!s_row_bad) {
             if (s_row_vis && !s_ps_switch && !off_t && !was_vis) {
                 s_ps_switch = 1;
@@ -6578,9 +6724,9 @@ static int on_home_page(void) {
             /* not trusted yet: switcher closed by PS / a card while the row stays up */
             if (!trusted && s_row_vis && !s_ps_switch) {
                 if (!off_t) off_t = t;
-                else if (t - off_t > 1000000) {
+                else if (t - off_t > (s_store_row ? 2000000u : 1000000u)) { /* #35: Shown (QLInstaller's row) gets 2 s */
                     s_row_bad = 1;
-                    xs_log("ps: store row stays after the switcher, not used");
+                    xs_log("ps: store row stays after the switcher, not used until it hides (issue #35)");
                 }
             } else off_t = 0;
         }
@@ -6607,6 +6753,56 @@ static int on_home_page(void) {
  * (user, locked.md). Only the strip's and home page's touch bit is masked
  * while the XMB owns input: no SetActivate (rule 11), no DisableEvent (its
  * inline code also turns focus off). Our touch reads the panel directly. */
+/* issue #36: L1/R1 on the XMB also reached SceShell, which slid its strip
+ * to an open app's LiveArea (our own reads use sceCtrl directly). */
+/* issue #36: see pad_shoulders */
+static volatile int s_pad_owned;
+static volatile unsigned s_pad_cut, s_pad_calls, s_pad_seen; /* filtered, all readings, every bit seen in them */
+static inputdevice::pad::DeviceHandler s_pad_prev;
+static void pad_filter(inputdevice::pad::Data *d) {
+    if (s_pad_prev) s_pad_prev(d);
+    s_pad_calls++;
+    if (d) s_pad_seen |= d->paddata;
+    const uint32_t lr = inputdevice::pad::Data::PAD_L | inputdevice::pad::Data::PAD_R;
+    if (d && s_pad_owned && (d->paddata & lr)) d->paddata &= ~lr, s_pad_cut++;
+}
+static void pad_shoulders(int owned) {
+    /* test 318: the pad mask is SceShell's own too (it saves and restores it:
+     * 0xC00 put back after a launch, 0x800 set by itself), so psp2xmb's bits
+     * could be kept by SceShell and left L/R dead on LiveAreas. Now nothing is
+     * stored anywhere: paf's device handler gets each pad reading, and L/R are
+     * cleared from it only while the XMB owns input. The handler that was
+     * there runs first (it may be the reader itself). */
+    static int installed, checked, held, was;
+    if (installed < 0) return; /* taken out: SceShell's pad as it was */
+    if (!installed) {
+        installed = 1;
+        s_pad_prev = inputdevice::pad::SetDeviceHandler(pad_filter);
+        xs_log("pad: L/R filter in paf's pad handler (handler before: %s, issue #36)", s_pad_prev ? "chained" : "none");
+    }
+    /* With no handler before, ours might be the reader itself (paf then gets
+     * empty readings: SceShell deaf). Checked live: buttons held on 30 frames
+     * while every reading was empty -> taken out at once, logged */
+    if (!checked) {
+        SceCtrlData pad;
+        sce_paf_memset(&pad, 0, sizeof pad);
+        sceCtrlPeekBufferPositive(0, &pad, 1);
+        if (s_pad_seen) checked = 1, xs_log("pad: paf's readings reach the filter with buttons in them (%u so far): safe (issue #36)", s_pad_calls);
+        else if (pad.buttons & 0x0001F3F9u && s_pad_calls && ++held >= 30) {
+            inputdevice::pad::SetDeviceHandler(s_pad_prev);
+            installed = -1, s_pad_owned = 0;
+            xs_log("pad: buttons held but paf's readings empty: the handler is its reader, filter taken out (issue #36)");
+            return;
+        }
+    }
+    s_pad_owned = owned;
+    if (owned != was) {
+        was = owned;
+        static int logs;
+        if (owned && logs++ < 2) xs_log("pad: L/R kept from SceShell while the XMB is up (%u readings filtered so far, issue #36)", s_pad_cut);
+    }
+}
+
 static void strip_touch(int owned) {
     static ui::Widget *w[2];
     static uint32_t saved[2];
@@ -7007,6 +7203,10 @@ static void log_pool_owners(int used_kb) {
     if (s_crumb_icon) s_crumb_icon->GetTexture(t), add(t.get(), 3);
     t = intrusive_ptr<graph::Surface>();
     int ours = RCO_TEX_KB + kb[0] + kb[1] + kb[2] + kb[3];
+    static int last[5] = {-1, -1, -1, -1, -1}; /* test 320: the same line every 10 s: only when something changed */
+    int now5[5] = {used_kb, kb[0], kb[1], kb[2], kb[3]};
+    if (!sceClibMemcmp(last, now5, sizeof last)) return;
+    sceClibMemcpy(last, now5, sizeof last);
     xs_log("pool: %d KB used = rco %d + list icons %d (%d) + category 96 px %d (%d) + rows' textures outside the cache %d (%d) + crumb %d + not held by psp2xmb %d (%d rco refs known)",
            used_kb, RCO_TEX_KB, kb[0], cnt[0], kb[1], cnt[1], kb[2], cnt[2], kb[3], used_kb - ours, rco);
 }
@@ -7215,6 +7415,7 @@ static void frame(void *arg) {
             log_mem("no home", 1);
         }
         /* the status bar lives on: give it its input back */
+        pad_shoulders(0); /* L/R back to SceShell (issue #36) */
         statusbar_quiet(0, 0);
         s_input_owned = 0;
         statusbar_fade(0);
@@ -7373,6 +7574,7 @@ static void frame(void *arg) {
         }
     }
     strip_touch(owned);
+    pad_shoulders(owned);
     if (s_strip_snap) { /* a sideways drag on the XMB moved SceShell's strip: back home (at most every 100 ms) */
         static uint64_t snap_t;
         s_strip_snap = 0;
@@ -7474,6 +7676,19 @@ static void frame(void *arg) {
         s_lt_sum += lt;
         if (lt > s_lt_worst) s_lt_worst = lt, s_lt_worst_icons = s_icon_loads - il0;
         if (lt > 8000) s_lt_over8++;
+        /* test 318 (frozen at 125%): layout cost per Menu size, 300 frames, once each */
+        static int ft_logged[3], ft_n, ft_opt = -1;
+        static unsigned ft_sum, ft_worst;
+        if (ft_opt != s_ui_opt) ft_opt = s_ui_opt, ft_n = 0, ft_sum = ft_worst = 0; /* a size change starts the count again */
+        if (!ft_logged[s_ui_opt]) {
+            ft_n++, ft_sum += lt;
+            if (lt > ft_worst) ft_worst = lt;
+            if (ft_n >= 300) {
+                ft_logged[s_ui_opt] = 1;
+                xs_log("frame time: layout at menu size x%d%% avg %u us, worst %u us over %d frames", (int)(s_ui * 100.0f + 0.5f), ft_sum / ft_n, ft_worst, ft_n);
+                ft_n = 0, ft_sum = ft_worst = 0;
+            }
+        } else ft_n = 0, ft_sum = ft_worst = 0;
     }
     update_background();
     if (s_show_next && ++s_show_next > 2) {
@@ -8359,11 +8574,24 @@ static const char *const k_ra_icon[ROM_CONSOLES] = {
     "Sega - 32X", "Atari - Lynx", "Atari - 7800", "Atari - 5200", "Microsoft - MSX", "Coleco - ColecoVision", "Commodore - 64",
     "Commodore - Amiga", "Sinclair - ZX Spectrum", "DOS", "GCE - Vectrex", "SNK - Neo Geo", "Nintendo - Nintendo 3DS", "ScummVM",
     "PICO-8", "RPG Maker", "Flash"};
+/* Background icon work (cache thread) runs only while the XMB is in front
+ * and, B2 (0.3.5, test 320: icons waited 1049 ms on average while the boot
+ * pass ran, 2.8 s at worst), not within 0.5 s of a button, touch or stick
+ * input: the card and the UI thread are the user's while they scroll. A
+ * wait is cut at 3 s so a held direction can't stop the pass for good. */
+static void bg_wait(void) {
+    while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+    uint64_t t0 = now_us();
+    int waited = 0;
+    while (now_us() - s_input_t < 500000 && now_us() - t0 < 3000000) sceKernelDelayThread(50 * 1000), waited = 1;
+    static int logged;
+    if (waited && !logged++) xs_log("cache: background icon work held while buttons are pressed (B2)");
+}
 static void console_icons_pass(void) {
     int own = 0, ra = 0, none = 0;
     for (int c = 0; c < NCORES; c++) {
         if (!s_rom_seen[c]) continue;
-        while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+        bg_wait();
         char p[128], name[16], cp[48];
         SceIoStat st, cst;
         sceClibSnprintf(name, sizeof name, "con_%d.png", c);
@@ -8394,7 +8622,7 @@ static void rom_icons_pass(void) {
     int found = 0, made = 0, big = 0;
     for (int i = 0; i < s_app_count; i++) {
         if (s_apps[i].system != 3) continue;
-        while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+        bg_wait();
         int k = s_rom_of[i];
         char p[ROM_PATH + 8], name[32];
         sceClibSnprintf(p, sizeof p, "%s", rom_path(k));
@@ -8443,7 +8671,7 @@ static int cache_thread(SceSize, void *) {
         uint64_t t = now_us();
         for (int i = 0; i < s_app_count; i++)
             if (s_apps[i].system != 3 && sys_ps3_name(i)) {
-                while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+                bg_wait();
                 icon_src_path(i, path, sizeof path);
                 icon_cache_name(i, name, sizeof name);
                 sys_icon_copy(i, path, name);
@@ -8470,7 +8698,7 @@ static int cache_thread(SceSize, void *) {
         for (int i = 0; i < s_app_count; i++) {
             /* only while the XMB is in front: a conversion takes ~130 KB of
              * SceShell's heap for a moment, never while an app is starting */
-            while (!s_xmb_front) sceKernelDelayThread(250 * 1000);
+            bg_wait();
             if (s_apps[i].system == 3) continue; /* ROMs: no icon */
             if (pass == 0) {
                 icon_src_path(i, path, sizeof path);
@@ -8560,7 +8788,7 @@ static void cat_hd_update(void) {
     int c = s_selected < NCAT_FIXED ? s_selected : -1;
     if (c != want) want = c, rest = 0;
     if (want == hd || ++rest < 10) return;
-    if (hd >= 0 && s_cat[hd] && s_cat_lo[hd].get()) s_cat[hd]->SetTexture(s_cat_lo[hd]); /* the 96 px one is freed */
+    if (hd >= 0 && s_cat[hd] && s_cat_lo[hd].get()) s_cat[hd]->SetTexture(s_cat_lo[hd]), s_cat_hd_gen++; /* the 96 px one is freed */
     hd = want;
     if (hd < 0 || !s_cat[hd]) return;
     char path[80];
@@ -8583,6 +8811,7 @@ static void cat_hd_update(void) {
         return;
     }
     s_cat[hd]->SetTexture(surf);
+    s_cat_hd_gen++; /* rows without their own icon take the 128 px copy too */
     static int logged;
     if (!logged++) xs_log("icons: selected category at 96 px (%s, %d x %d)", path, surf->GetWidth(), surf->GetHeight());
 }

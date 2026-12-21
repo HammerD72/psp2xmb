@@ -1,12 +1,15 @@
 # NOW (for you; overwritten each session)
 
-**Date:** 2026-12-09. Install the latest CI artifact: copy BOTH xmbshell.suprx and xmbshell.rco.
-- **XMB Settings now opens in place** (like a folder), its rows are list items:
-  X toggles them right there. Left or O goes back.
-- **Wave row -> "Colour" panel**: PS3 side panel with square swatches. Up/down
-  previews each colorway live on the wave; X keeps it; O or Triangle cancels.
-  Original = Sony's wave (takes effect after a restart).
-- **Coldboot (try):** on boot the XMB fades in over the wave.
-- Triangle Options panel: PS3 side-panel look.
+**Date:** 2026-12-21. psp2xmb **0.4.0** is ready on the test branch, not released yet.
+Install the CI build's `psp2xmb.suprx` (the rco and icons are the same as v0.3.4).
 
-**Please send:** the log + photos of the Colour panel and the in-place settings.
+New since v0.3.4:
+- Apps installed to `ur0:app` (VitaDeploy) and the game card are listed; the list updates when you come home.
+- Sharp text at Large / PSP Menu size.
+- L / R no longer flip SceShell's pages behind the XMB (#36).
+- XMB over the PS switcher with QLInstaller's row: fixed (#35, waiting on the reporter).
+- Icons load faster, and background icon work waits while you press buttons.
+- Apps and ROMs without an icon show their category's icon, sharp.
+
+**Please check:** a ROM without art at PSP size, scrolling a long list, R1 with an app running,
+then send the log. After that: merge, tag and release v0.4.0 on your OK.

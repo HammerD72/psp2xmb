@@ -2,22 +2,16 @@
 
 | Area | Status | Note |
 |---|---|---|
-| Boot, hooks, own pool | OK | log 2026-12-09 |
-| App lists (45 apps), categories.txt | OK | |
-| Theme icons (PSP tex_*) | OK | 6/6 |
-| Launch, LiveArea, Settings | OK | all URIs return 0 |
-| Custom folders (C3) | OK | open, remove, auto-delete |
-| Date/clock (C1), dim (C2) | OK | locked: keep clock |
-| Status bar fade | OK | |
-| Touch swipe/tap | OK | |
-| Scroll smoothness | TESTING | Step 2 pushed |
-| Icons with game suspended | TESTING | Step 2 evicts off-screen icons |
-| Memory headroom | KNOWN | heap 2.3-2.5 MB free; texture pools nearly full |
-| Wave PS3 Black preset | TESTING | Step 4, settings.txt "wave stock" = off |
-| Icon shape per icon + glow | TESTING | cache _auto64 |
-| ABM titles | OK | max_len fix |
-| Swipe = XMB only / switcher | TESTING | XMB hides in app switcher |
-| PS button -> LiveArea | OK | strip never deactivated |
-| New Rodin font | TODO | Step 6 |
-| Level-2 menus | TESTING | Step 7 |
-| Coldboot | TRY (fade-in) | Step 8 |
+| Boot, hooks, own pool | OK | build 321 |
+| App lists: ux0, vs0, ur0:app, game card | TESTING | ur0/gro0 new in 0.4.0 |
+| Folders (48), custom categories (4) | OK | #30 |
+| Menu size Normal/Large/PSP | OK | sharp text 0.4.0 (clock still stretched) |
+| Notifications (clock tap, XMB Settings) | OK | #26, bubble press guarded |
+| PS switcher detection | TESTING | #35 fix waits for the reporter (QLInstaller row) |
+| L/R kept from SceShell | OK | #36, paf device handler, never the pad mask |
+| Icon loading | OK | B1 time budget + B2 cache pause, build 321 |
+| Placeholder icons (no own art) | TESTING | category's 128 px texture, 0.4.0 |
+| Memory headroom | KNOWN | pool peak ~354/512 KB, paf heap ~2.3 MB free |
+| Compressed dimmed category icons | KNOWN | #32, memory trade-off |
+| LiveArea X gate | KNOWN | la_gate.off after a crash |
+| In-game XMB | IDEA | big; first step: PS in a game -> XMB |
