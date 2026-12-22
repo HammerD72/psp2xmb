@@ -12,8 +12,8 @@ On the test branch since v0.4.1:
 ## Next
 1. User tests the CI build: remove a game card / back up, change folders, restore.
 2. #38: comment asking for the A/B test is drafted, needs the user's OK to post.
-3. Waiting for the user's OK (input ownership): D-pad after Triangle > Delete slides SceShell's strip to a
-   suspended app's LiveArea. Theory: set_focus_tree is edge-triggered, SceShell rebuilds home after a delete.
+3. D-pad after Triangle > Delete slid SceShell's strip to a suspended app's LiveArea: delete_guard() (user OK'd
+   touching input ownership). Theory: focus comes back when SceShell rebuilds home; its "pad: delete guard over" line tells.
 4. Ideas not built: PS in a game -> XMB, B3 raw-pixel icon cache, sharp clock, in-game XMB, Homebrew category.
 
 ## Rules that bit this session

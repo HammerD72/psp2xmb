@@ -7057,6 +7057,47 @@ static void strip_to_home(void) {
     sv->SetPreferredSnapPoint(id >= 0 ? id : 0, 0.3f, 0);
 }
 
+/* user (test 327): Triangle > Delete, then Right at once slid SceShell's strip
+ * to the suspended app's LiveArea. The hidden home page loses its focus once,
+ * when the XMB takes the buttons; SceShell rebuilds that page when an app is
+ * deleted, and what it rebuilds can take the D-pad again. So from the start of
+ * a delete until 3 s after it: focus that came back goes off each frame, and a
+ * strip the D-pad still moved goes home. Nothing runs outside that time. */
+static int focus_back_off(ui::Widget *w, int depth) {
+    if (!w || depth > 24) return 0;
+    int n = 0;
+    if (w->IsFocusEnable()) w->EnableFocusEvent(false), n = 1;
+    for (int i = 0, c = w->GetChildrenNum(); i < c; i++) n += focus_back_off(w->GetChild(i), depth + 1);
+    return n;
+}
+static void delete_guard(int owned) {
+    static uint64_t until, pad_t, snap_t;
+    static int off, snaps;
+    uint64_t now = now_us();
+    if (s_uninst_state) {
+        if (!until) off = snaps = 0, pad_t = 0;
+        until = now + 3000000;
+    }
+    if (!until) return;
+    if (now >= until) {
+        until = 0;
+        xs_log("pad: delete guard over, focus came back on %d home widgets, strip sent home %d times", off, snaps);
+        return;
+    }
+    if (!owned || !s_home) return;
+    off += focus_back_off(s_home, 0);
+    SceCtrlData pad;
+    sce_paf_memset(&pad, 0, sizeof pad);
+    sceCtrlPeekBufferPositive(0, &pad, 1);
+    if (stick_dir(pad) || (pad.buttons & (SCE_CTRL_UP | SCE_CTRL_DOWN | SCE_CTRL_LEFT | SCE_CTRL_RIGHT))) pad_t = now;
+    /* only after a direction press, and past the switcher's own -5 / -23: the PS button's cards are left alone */
+    if (s_strip && s_strip->GetChildrenNum() > 0 && pos_x(s_strip->GetChild(0)) < -30.0f && pad_t && now - pad_t < 600000 && now - snap_t > 100000) {
+        snap_t = now;
+        if (!snaps++) xs_log("pad: strip followed the D-pad to x %d during a delete, sent home", (int)pos_x(s_strip->GetChild(0)));
+        strip_to_home();
+    }
+}
+
 /* On the LiveArea of an app the XMB opened: confirm starts it (as the gate
  * does on touch), back returns to the XMB. Edge-triggered, after a short
  * delay so the press that opened it doesn't count. */
@@ -7790,6 +7831,7 @@ static void frame(void *arg) {
     }
     strip_touch(owned);
     pad_shoulders(owned);
+    delete_guard(owned);
     if (s_strip_snap) { /* a sideways drag on the XMB moved SceShell's strip: back home (at most every 100 ms) */
         static uint64_t snap_t;
         s_strip_snap = 0;
