@@ -6785,6 +6785,14 @@ static void pad_shoulders(int owned) {
     static int installed, checked, held, was;
     if (installed < 0) return; /* taken out: SceShell's pad as it was */
     if (!installed) {
+        /* issue #38 (LED with noled acting up since 0.4): a test switch, read
+         * once: with pad_filter.off the filter is never put in */
+        SceIoStat st;
+        if (sceIoGetstat("ur0:data/psp2xmb/pad_filter.off", &st) >= 0 || sceIoGetstat("ux0:data/psp2xmb/pad_filter.off", &st) >= 0) {
+            installed = -1;
+            xs_log("pad: L/R filter off (pad_filter.off, issue #38)");
+            return;
+        }
         installed = 1;
         s_pad_prev = inputdevice::pad::SetDeviceHandler(pad_filter);
         xs_log("pad: L/R filter in paf's pad handler (handler before: %s, issue #36)", s_pad_prev ? "chained" : "none");
