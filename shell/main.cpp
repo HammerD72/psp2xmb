@@ -3000,22 +3000,106 @@ static int s_state_dirty;
 static uint64_t s_state_t; /* time of the last move */
 #define STATE_FLUSH_US 1500000
 
+/* Issue #39: a save cut short left state.txt empty, the next boot took that
+ * for "no folders" and the next save made it final. Now a save is written to
+ * state.new and swapped in, the one before stays as state.bak, and a file
+ * that can't be used is never saved over (kept as state.bad). */
+#define STATE_NEW "ux0:data/psp2xmb/state.new"
+#define STATE_BAK "ux0:data/psp2xmb/state.bak"
+#define STATE_BAD "ux0:data/psp2xmb/state.bad"
+static int s_state_hold; /* the saved folders couldn't be read: no saves until they are */
+
+enum { ST_OK = 1, ST_NONE = 0, ST_BAD = -1, ST_UNREAD = -2 };
+/* one state file into s. From this version on the first line ends in " 2" and
+ * the last line is "E", so a file cut short shows; older files have neither */
+static int state_read(const char *path, Scratch &s) {
+    int n = read_file(path, s);
+    if (n == (int)0x80010002) return ST_NONE; /* not there */
+    if (n < 0) return ST_UNREAD;
+    SceIoStat st; /* read_file gives a read error as 0 bytes: the size tells it from an empty file */
+    if (n < s.n - 1 && (sceIoGetstat(path, &st) < 0 || st.st_size > n)) return ST_UNREAD;
+    if (!n || s.p[0] < '0' || s.p[0] > '9') return ST_BAD;
+    int e = 0;
+    while (s.p[e] && s.p[e] != '\n') e++;
+    if (!s.p[e]) return ST_BAD;
+    if (e >= 5 && s.p[e - 1] == '2' && s.p[e - 2] == ' ' && s.p[e - 3] != ' ') { /* "<category> <item> 2" */
+        if (n < 3 || s.p[n - 1] != '\n' || s.p[n - 2] != 'E' || s.p[n - 3] != '\n') return ST_BAD;
+    }
+    return ST_OK;
+}
+/* the newest usable state into s: state.txt, else a finished state.new (power
+ * cut between the two renames), else state.bak. 1 when s holds one */
+static int state_find(Scratch &s) {
+    int hold = s_state_hold;
+    s_state_hold = 0;
+    int r = state_read(STATE_PATH, s);
+    if (r == ST_OK) {
+        if (hold) xs_log("state: state.txt reads again, saving is on");
+        return 1;
+    }
+    int rn = state_read(STATE_NEW, s), rb = ST_NONE;
+    if (rn != ST_OK) rb = state_read(STATE_BAK, s);
+    int got = rn == ST_OK || rb == ST_OK;
+    if (r == ST_NONE && !got && rn != ST_UNREAD && rb != ST_UNREAD) return 0; /* first start: nothing saved yet */
+    if (!got && (r == ST_UNREAD || rn == ST_UNREAD || rb == ST_UNREAD)) s_state_hold = 1; /* may read next time: leave them all */
+    else if (r != ST_NONE) { /* out of the way, so a save doesn't make it the backup */
+        sceIoRemove(STATE_BAD);
+        if (sceIoRename(STATE_PATH, STATE_BAD) < 0) s_state_hold = 1;
+    }
+    if (rn == ST_OK && !s_state_hold) sceIoRename(STATE_NEW, STATE_PATH);
+    xs_log("state: state.txt %s, %s%s", r == ST_NONE ? "missing" : r == ST_BAD ? "empty or cut short" : "can't be read",
+           rn == ST_OK ? "folders from state.new" : rb == ST_OK ? "folders from state.bak" : "no usable backup",
+           s_state_hold ? ", not saving over it" : "");
+    return got;
+}
+/* n bytes as the new state.txt; the old one stays whole until they are written */
+static int state_write(const char *b, int n) {
+    SceUID fd = sceIoOpen(STATE_NEW, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    int w = fd < 0 ? fd : sceIoWrite(fd, b, n);
+    int c = fd < 0 ? fd : sceIoClose(fd);
+    if (w != n || c < 0) {
+        xs_log("state: save failed (0x%08X, %d bytes), the last one is kept", w, n);
+        return 0;
+    }
+    SceIoStat st;
+    if (sceIoGetstat(STATE_PATH, &st) >= 0) { /* a rename doesn't replace a file */
+        sceIoRemove(STATE_BAK);
+        int r = sceIoRename(STATE_PATH, STATE_BAK);
+        if (r < 0) {
+            xs_log("state: state.bak not made 0x%08X, the last save is kept", r);
+            return 0;
+        }
+    }
+    int r = sceIoRename(STATE_NEW, STATE_PATH);
+    if (r < 0) xs_log("state: state.new not swapped in 0x%08X, read from there at the next start", r);
+    static int logged;
+    if (r >= 0 && !logged++) xs_log("state: saved through state.new, %d bytes, the one before in state.bak", n);
+    return r >= 0;
+}
+
 /* state.txt:
- *   "<category> <item>"            (first line, as before)
+ *   "<category> <item> 2"          (first line; 2: the file ends in "E")
  *   "F <id> <category> <name>"     one per folder
- *   "A <TITLEID> <id>"             one per app in a folder */
+ *   "A <TITLEID> <id>"             one per app in a folder
+ *   "E"                            the end: written in full */
 static void save_state(void) {
     s_state_dirty = 0;
+    if (s_order_dirty) s_order_dirty = 0, save_order(); /* Sort: Manual, with the same debounce */
+    if (s_state_hold) {
+        static int logged;
+        if (!logged++) xs_log("state: not saved, the saved folders couldn't be read this session");
+        return;
+    }
     Scratch s(16384); /* one "A <id> <folder>" line per filed app / ROM */
     if (!s.p) return;
-    int n = sceClibSnprintf(s.p, s.n, "%d %d\n", s_selected, s_open_folder ? s_folder_ret : s_item);
+    int n = sceClibSnprintf(s.p, s.n, "%d %d 2\n", s_selected, s_open_folder ? s_folder_ret : s_item);
     for (int k = 0; k < MAX_FOLDERS; k++)
         if (s_folder_name[k][0] && n + FOLDER_NAME + 16 < s.n)
             n += sceClibSnprintf(s.p + n, s.n - n, "F %d %d %s\n", k + 1, s_folder_cat[k], s_folder_name[k]);
     for (int i = 0; i < s_app_count; i++)
-        if (folder_exists(s_folder_id[i]) && n + 20 < s.n) n += sceClibSnprintf(s.p + n, s.n - n, "A %s %d\n", s_apps[i].id, s_folder_id[i]);
-    write_file(STATE_PATH, s.p, n);
-    if (s_order_dirty) s_order_dirty = 0, save_order(); /* Sort: Manual, with the same debounce */
+        if (folder_exists(s_folder_id[i]) && n + 24 < s.n) n += sceClibSnprintf(s.p + n, s.n - n, "A %s %d\n", s_apps[i].id, s_folder_id[i]);
+    n += sceClibSnprintf(s.p + n, s.n - n, "E\n");
+    state_write(s.p, n);
 }
 
 static int parse_int(const char **p) {
@@ -3078,7 +3162,10 @@ static void rom_folders(void) {
 }
 static void load_state(void) {
     Scratch s(16384); /* one "A <id> <folder>" line per filed app / ROM */
-    if (read_file(STATE_PATH, s) <= 0) return;
+    if (!state_find(s)) {
+        if (s_folder_id) sce_paf_memset(s_folder_id, 0, s_app_cap); /* after a rescan the old indexes point at other apps */
+        return;
+    }
     const char *b = s.p;
     int c = parse_int(&b);
     if (*b == ' ') b++;
