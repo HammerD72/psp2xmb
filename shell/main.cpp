@@ -900,6 +900,66 @@ static void save_user_cats(void) {
     write_file(CATS_PATH, out, on);
 }
 
+/* issue #39: state.txt, order.txt and played.txt were written from the apps
+ * present at that moment, so an app missing for one save (database rebuild,
+ * a card out) lost its folder and place for good. The lines of missing apps
+ * are kept as text (paf heap, 8 KB each at most, none while nothing is
+ * missing) and written back; no extra file read. ROMs are not kept: their
+ * console folders are made again by themselves. */
+struct Kept {
+    char *p;
+    int n, cap;
+};
+static Kept s_keep_folder, s_keep_order, s_keep_played;
+static int kept_add(Kept &k, const char *id, const char *l, const char *e) {
+    if (e > l && e[-1] == '\r') e--;
+    int len = (int)(e - l), rom = id[0] == 'R';
+    for (int i = 1; i < 9 && rom; i++) rom = (id[i] >= '0' && id[i] <= '9') || (id[i] >= 'A' && id[i] <= 'F');
+    if (rom || len > 63) return 0;
+    if (k.n + len + 1 > k.cap) {
+        int cap = k.cap ? k.cap * 2 : 1024;
+        char *np = cap <= 8192 ? (char *)sce_paf_malloc(cap) : NULL;
+        if (!np) return 0;
+        if (k.p) sceClibMemcpy(np, k.p, k.n), sce_paf_free(k.p);
+        k.p = np, k.cap = cap;
+    }
+    sceClibMemcpy(k.p + k.n, l, len);
+    k.n += len;
+    k.p[k.n++] = '\n';
+    return 1;
+}
+static void kept_clear(Kept &k) {
+    if (k.p) sce_paf_free(k.p);
+    k.p = NULL, k.n = k.cap = 0;
+}
+/* the kept lines after the present apps' own; whole lines only */
+static int kept_put(const Kept &k, char *out, int on, int room) {
+    for (int a = 0; a < k.n;) {
+        int b = a;
+        while (k.p[b] != '\n') b++;
+        b++;
+        if (on + (b - a) >= room) break;
+        sceClibMemcpy(out + on, k.p + a, b - a);
+        on += b - a, a = b;
+    }
+    return on;
+}
+/* folder id is gone: a new folder with the same id must not get its apps */
+static void kept_drop_folder(int id) {
+    Kept &k = s_keep_folder;
+    int w = 0;
+    for (int a = 0; a < k.n;) {
+        int b = a, v = 0;
+        while (k.p[b] != '\n') b++;
+        for (int c = a + 12; c < b && k.p[c] >= '0' && k.p[c] <= '9'; c++) v = v * 10 + (k.p[c] - '0');
+        b++;
+        if (v != id)
+            for (int c = a; c < b; c++) k.p[w++] = k.p[c];
+        a = b;
+    }
+    k.n = w;
+}
+
 /* ---------- last played: ux0:data/psp2xmb/played.txt, "<TITLEID> <order>" ---------- */
 
 #define PLAYED_PATH "ux0:data/psp2xmb/played.txt"
@@ -909,6 +969,7 @@ static void load_played(void) {
     Scratch s(16384);
     char *buf = s.p;
     if (read_file(PLAYED_PATH, s) <= 0) return;
+    kept_clear(s_keep_played);
     for (char *l = buf; *l;) {
         char *e = l;
         while (*e && *e != '\n') e++;
@@ -918,8 +979,10 @@ static void load_played(void) {
             for (; c < e && *c >= '0' && *c <= '9'; c++) v = v * 10 + (*c - '0');
             if (c < e && *c == ' ') /* third field: yyyymmdd */
                 for (c++; c < e && *c >= '0' && *c <= '9'; c++) d = d * 10 + (*c - '0');
+            int found = 0;
             for (int i = 0; i < s_app_count; i++)
-                if (sceClibMemcmp(s_apps[i].id, l, 9) == 0) s_apps[i].played = v, s_apps[i].pdate = d;
+                if (sceClibMemcmp(s_apps[i].id, l, 9) == 0) s_apps[i].played = v, s_apps[i].pdate = d, found = 1;
+            if (!found) kept_add(s_keep_played, l, l, e);
             if (v > s_played_max) s_played_max = v;
         }
         l = *e ? e + 1 : e;
@@ -934,6 +997,7 @@ static int load_order(void) {
     for (int i = 0; i < s_app_count; i++) s_apps[i].rank = 0;
     Scratch s(32768);
     if (!s.p || read_file(ORDER_PATH, s) <= 0) return 0;
+    kept_clear(s_keep_order);
     int n = 0;
     for (char *l = s.p; *l;) {
         char *e = l;
@@ -941,8 +1005,10 @@ static int load_order(void) {
         if (e - l >= 11 && l[9] == ' ') {
             int v = 0;
             for (char *c = l + 10; c < e && *c >= '0' && *c <= '9'; c++) v = v * 10 + (*c - '0');
+            int found = 0;
             for (int i = 0; i < s_app_count && v; i++)
-                if (sceClibMemcmp(s_apps[i].id, l, 9) == 0) s_apps[i].rank = v, n++;
+                if (sceClibMemcmp(s_apps[i].id, l, 9) == 0) s_apps[i].rank = v, n++, found = 1;
+            if (v && !found) kept_add(s_keep_order, l, l, e);
         }
         l = *e ? e + 1 : e;
     }
@@ -956,6 +1022,7 @@ static void save_order(void) {
     int on = 0;
     for (int i = 0; i < s_app_count; i++)
         if (s_apps[i].rank > 0 && on + 24 < s.n) on += sceClibSnprintf(s.p + on, s.n - on, "%s %d\n", s_apps[i].id, s_apps[i].rank);
+    on = kept_put(s_keep_order, s.p, on, s.n);
     write_file(ORDER_PATH, s.p, on);
 }
 
@@ -966,6 +1033,7 @@ static void save_played(void) {
     for (int i = 0; i < s_app_count; i++)
         if (s_apps[i].played > 0 && on + 34 < s.n)
             on += sceClibSnprintf(s.p + on, s.n - on, "%s %d %d\n", s_apps[i].id, s_apps[i].played, s_apps[i].pdate);
+    on = kept_put(s_keep_played, s.p, on, s.n);
     write_file(PLAYED_PATH, s.p, on);
 }
 
@@ -1786,6 +1854,7 @@ static void scan_apps(void) {
     load_names();
     load_played();
     if (s_sort == 2) load_order();
+    else s_order_have = 0; /* issue #39: the scan cleared the ranks; Sort > Manual reads order.txt again (it saved an empty order) */
     build_lists();
     icons_boot_check();
     for (int i = 0; i < s_app_count; i++)
@@ -3014,6 +3083,7 @@ static void save_state(void) {
             n += sceClibSnprintf(s.p + n, s.n - n, "F %d %d %s\n", k + 1, s_folder_cat[k], s_folder_name[k]);
     for (int i = 0; i < s_app_count; i++)
         if (folder_exists(s_folder_id[i]) && n + 20 < s.n) n += sceClibSnprintf(s.p + n, s.n - n, "A %s %d\n", s_apps[i].id, s_folder_id[i]);
+    n = kept_put(s_keep_folder, s.p, n, s.n);
     write_file(STATE_PATH, s.p, n);
     if (s_order_dirty) s_order_dirty = 0, save_order(); /* Sort: Manual, with the same debounce */
 }
@@ -3061,7 +3131,7 @@ static void rom_folders(void) {
         if (!console_folder(k)) continue;
         int n = 0;
         for (int i = 0; i < s_app_count && !n; i++) n = s_folder_id[i] == k;
-        if (!n) s_folder_name[k - 1][0] = 0, dropped++;
+        if (!n) s_folder_name[k - 1][0] = 0, kept_drop_folder(k), dropped++;
     }
     if (made || refiled || dropped || kept)
         xs_log("roms: %d console folders made, %d ROMs re-filed, %d empty console folders removed, %d moved by you kept out", made, refiled, dropped, kept);
@@ -3072,13 +3142,19 @@ static void rom_folders(void) {
         int console = 0, used = 0;
         for (int c = 0; c < ROM_CONSOLES; c++) console |= !sceClibStrncmp(s_folder_name[k], k_cores[c].name, FOLDER_NAME);
         for (int i = 0; i < s_app_count && !used; i++) used = s_folder_id[i] == k + 1;
-        if (console && !used) s_folder_name[k][0] = 0, made = 1;
+        if (console && !used) s_folder_name[k][0] = 0, kept_drop_folder(k + 1), made = 1;
     }
     if (made) folders_changed();
 }
 static void load_state(void) {
     Scratch s(16384); /* one "A <id> <folder>" line per filed app / ROM */
-    if (read_file(STATE_PATH, s) <= 0) return;
+    int got = read_file(STATE_PATH, s);
+    if (got <= 0) {
+        xs_log("folders: state.txt not read (0x%08X), no folders loaded (issue #39)", got);
+        return;
+    }
+    kept_clear(s_keep_folder);
+    int kept = 0;
     const char *b = s.p;
     int c = parse_int(&b);
     if (*b == ' ') b++;
@@ -3107,18 +3183,19 @@ static void load_state(void) {
             }
         } else if (l[0] == 'A' && l[1] == ' ' && e - l >= 13 && l[11] == ' ') {
             const char *q = l + 12;
-            int id = parse_int(&q);
-            for (int i = 0; i < s_app_count; i++)
-                if (sceClibMemcmp(s_apps[i].id, l + 2, 9) == 0) {
-                    s_folder_id[i] = (uint8_t)id;
-                    break;
-                }
+            int id = parse_int(&q), i = 0;
+            while (i < s_app_count && sceClibMemcmp(s_apps[i].id, l + 2, 9) != 0) i++;
+            if (i < s_app_count) s_folder_id[i] = (uint8_t)id;
+            else if (id <= MAX_FOLDERS && folder_exists(id)) kept += kept_add(s_keep_folder, l + 2, l, e); /* F lines come first */
         }
         l = *e ? e + 1 : e;
     }
     /* assignments to folders that don't exist are dropped */
     for (int i = 0; i < s_app_count; i++)
         if (s_folder_id[i] && !folder_exists(s_folder_id[i])) s_folder_id[i] = 0;
+    static int keep_logs;
+    if ((kept || s_keep_order.n || s_keep_played.n || !keep_logs) && keep_logs++ < 6)
+        xs_log("folders: places kept for missing apps: %d in folders, %d / %d bytes of order / last played (issue #39)", kept, s_keep_order.n, s_keep_played.n);
     rom_folders();
     build_lists(); /* folders on top, their apps out of the category lists */
     /* the cursor (first line), as before */
@@ -3182,6 +3259,7 @@ static void folder_delete(int id) {
     for (int i = 0; i < s_app_count; i++)
         if (s_folder_id[i] == id) s_folder_id[i] = 0;
     s_folder_name[id - 1][0] = 0;
+    kept_drop_folder(id);
     s_folder_cat[id - 1] = 0;
     folders_changed();
 }
