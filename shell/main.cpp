@@ -527,7 +527,7 @@ static void cat_hd_update(void);
 static int s_cat_hd_gen; /* bumped whenever a category icon's texture changes (its 128 px copy in or out) */
 static void glow_update(void);
 static int s_sub_off; /* user: no "Last played / Version" line under the selected item */
-#define CFG_ROWS 30 /* + Menu size (29) */ /* + Switcher shortcuts (28, issue #23) */ /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
+#define CFG_ROWS 32 /* + Back up / Restore layout (30, 31, issue #39) */ /* + Menu size (29) */ /* + Switcher shortcuts (28, issue #23) */ /* + Scroll animation (27) */ /* + About psp2xmb (26, issue #20) */ /* + Notifications (25) */ /* + Icon style (24) */ /* + X button (23) */ /* + OLED care (22) */ /* + Debug log (21) */ /* + Icons (theme folder / PS3) */ /* Start in, Wave colour, 6 categories, Hidden apps, Sounds, Sort, Volume, Battery, Idle dim, Arrange, ROMs, Custom categories, Select button, Wave on/off, Game info line */
 #define ROM_CONSOLES 34 /* +ScummVM, PICO-8, RPG Maker, Flash (0.3.1) */ /* k_cores; new consoles only ever go at the end (settings save "emu <index>") */
 #define EMU_LEN 24 /* "@mednafen_pce_fast" (Emu4Vita++ core) + NUL */
 /* with ROMs shown, one "<console> emulator" row per console follows */
@@ -1403,7 +1403,7 @@ static int cfg_group_rows(int g, short *out) {
     }
     static const signed char rows[NGROUPS - 2][12] = {
         {1, 20, -1},          /* Wave colour, Icons (Wave on/off removed: user, test10, it never worked) */
-        {0, 14, 2, 16, -1},   /* Start in, Arrange, Show / Hide, Custom categories */
+        {0, 14, 2, 16, 30, 31, -1}, /* Start in, Arrange, Show / Hide, Custom categories, Back up / Restore layout */
         {10, 27, 29, 19, 12, 13, 23, 24, 22, 28, 21, -1}, /* Sort, Scroll animation, Menu size, Game info line, Battery, Idle dim, X button, Icon style, OLED care, Switcher shortcuts, Debug log */
         {9, 11, -1},          /* Sounds, Volume */
         {15, -1}};            /* ROMs, then one emulator row per console */
@@ -2289,6 +2289,8 @@ static void sub_line(int e, wchar_t *w) {
         sceClibSnprintf(b, sizeof b, "Moving: D-pad moves it, Square drops it");
     } else if (e >= ENTRY_CFG(0)) {
         if (e == ENTRY_CFG(26)) sceClibSnprintf(b, sizeof b, "github.com/originalflava/psp2xmb");
+        else if (e == ENTRY_CFG(30)) sceClibSnprintf(b, sizeof b, "Folders, order, categories, hidden apps");
+        else if (e == ENTRY_CFG(31)) sceClibSnprintf(b, sizeof b, "Puts the last backup back");
         else if (e >= ENTRY_CFG(INFO_DRV)) info_sub(e - ENTRY_CFG(0), b, sizeof b);
     } else if (e >= MAX_APPS) {
         int id = e - MAX_APPS, n = 0;
@@ -3892,6 +3894,31 @@ static void save_settings_now(void) {
     static int logged;
     if (!logged++) xs_log("mem: settings.txt saved in pieces through a %d-byte buffer (%d bytes)", SETTINGS_CHUNK, total);
 }
+/* the category order and custom categories: settings.txt at boot, and the copy in a layout backup */
+static void layout_line(const char *l) {
+    if (sceClibStrncmp(l, "order ", 6) == 0) { /* a permutation of 0..11 (or of 0..7, older), or ignored */
+        uint8_t rk[NCAT];
+        int seen = 0, ok = 1, r = 0;
+        for (; r < NCAT && ok && l[6 + r] >= '0' && l[6 + r] < '0' + NCAT; r++) {
+            int c = l[6 + r] - '0';
+            if (seen & (1 << c)) ok = 0;
+            else seen |= 1 << c, rk[c] = (uint8_t)r;
+        }
+        if (ok && r == NCAT_FIXED && seen == (1 << NCAT_FIXED) - 1) /* old 8: custom slots at the end */
+            for (int c = NCAT_FIXED; c < NCAT; c++) rk[c] = (uint8_t)c;
+        if (ok && (r == NCAT || r == NCAT_FIXED) && (r == NCAT_FIXED ? seen == (1 << NCAT_FIXED) - 1 : seen == (1 << NCAT) - 1))
+            sceClibMemcpy(s_cat_rank, rk, NCAT);
+    }
+    if (sceClibStrncmp(l, "ucat ", 5) == 0 && l[6] == ' ' && l[8] == ' ') {
+        int c = l[5] - '0', ic = l[7] - '0';
+        if (c >= NCAT_FIXED && c < NCAT && ic >= 0 && ic <= UCAT_PNG && ucat_alloc()) {
+            int k = 0;
+            for (const char *q = l + 9; q[k] && q[k] != 10 && q[k] != 13 && k < UCAT_NAME - 1; k++) s_ucat_name[c - NCAT_FIXED][k] = q[k];
+            s_ucat_name[c - NCAT_FIXED][k] = 0;
+            s_ucat_icon[c - NCAT_FIXED] = (uint8_t)ic;
+        }
+    }
+}
 static void load_settings(void) {
     int bn = 0; /* the whole file (paf heap, + NUL), freed below: 1 KB on the stack cut the end (order) off */
     char *b = (char *)read_whole(XS_SETTINGS_PATH, &bn, 16 * 1024);
@@ -3952,28 +3979,7 @@ static void load_settings(void) {
                 s_emu[c][k] = 0;
             }
         }
-        if (sceClibStrncmp(l, "order ", 6) == 0) { /* a permutation of 0..11 (or of 0..7, older), or ignored */
-            uint8_t rk[NCAT];
-            int seen = 0, ok = 1, r = 0;
-            for (; r < NCAT && ok && l[6 + r] >= '0' && l[6 + r] < '0' + NCAT; r++) {
-                int c = l[6 + r] - '0';
-                if (seen & (1 << c)) ok = 0;
-                else seen |= 1 << c, rk[c] = (uint8_t)r;
-            }
-            if (ok && r == NCAT_FIXED && seen == (1 << NCAT_FIXED) - 1) /* old 8: custom slots at the end */
-                for (int c = NCAT_FIXED; c < NCAT; c++) rk[c] = (uint8_t)c;
-            if (ok && (r == NCAT || r == NCAT_FIXED) && (r == NCAT_FIXED ? seen == (1 << NCAT_FIXED) - 1 : seen == (1 << NCAT) - 1))
-                sceClibMemcpy(s_cat_rank, rk, NCAT);
-        }
-        if (sceClibStrncmp(l, "ucat ", 5) == 0 && l[6] == ' ' && l[8] == ' ') {
-            int c = l[5] - '0', ic = l[7] - '0';
-            if (c >= NCAT_FIXED && c < NCAT && ic >= 0 && ic <= UCAT_PNG && ucat_alloc()) {
-                int k = 0;
-                for (const char *q = l + 9; q[k] && q[k] != 10 && q[k] != 13 && k < UCAT_NAME - 1; k++) s_ucat_name[c - NCAT_FIXED][k] = q[k];
-                s_ucat_name[c - NCAT_FIXED][k] = 0;
-                s_ucat_icon[c - NCAT_FIXED] = (uint8_t)ic;
-            }
-        }
+        layout_line(l);
     }
     sfx_enable(s_sfx_on);
     sfx_volume(s_vol_level);
@@ -4077,6 +4083,7 @@ static void opt_close(void);
 static void start_cache_thread(void);
 static volatile int s_cache_stop; /* 0.4.1: the rescan asks the icon pass to stop (bg_wait) */
 static int s_rescan_pending; /* a change seen while the icon pass ran: rescan once it has stopped */
+static int s_skip_save; /* a layout restore: the files on disk are the ones wanted */
 static void rescan_if_installed(void) {
     if (!s_app_count) return;
     int n = count_dirs("ux0:app");
@@ -4099,7 +4106,7 @@ static void rescan_if_installed(void) {
     if (s_ux0_dirs == -2) xs_log("apps: lists again (%d folders in ux0:app)", n);
     else if (n != s_ux0_dirs) xs_log("apps: ux0:app changed (%d -> %d folders), scanning again", s_ux0_dirs, n);
     if (s_opt_open) opt_close();
-    save_state(); /* folder contents by title ID: indexes move */
+    if (!s_skip_save) save_state(); /* folder contents by title ID: indexes move */
     int sel = s_selected, it = s_item;
     if (s_icon_surf)
         for (int i = 0; i < ICON_CACHE; i++) s_icon_surf[i] = intrusive_ptr<graph::Surface>(), s_icon_app[i] = -1;
@@ -4143,8 +4150,103 @@ static void update_running_app(void) {
     if (s_app_count) build_lists();
 }
 
+/* issue #39: the layout (folders, order, categories, hidden apps, names) in
+ * ur0:, which a wiped or swapped ux0: card doesn't touch. Only on a press,
+ * nothing at boot. Copied as <name>.new first and swapped in once every file
+ * is there, so a failed copy leaves the old set as it was */
+#define LAYOUT_LIVE "ux0:data/psp2xmb/"
+#define LAYOUT_BACKUP "ur0:data/psp2xmb/backup/"
+static int s_bak_msg, s_res_msg; /* backup: 1 done, 2 failed; restore: 1 no backup, 2 failed */
+static int s_restore; /* restore asked: frame() does it once the icon pass has stopped */
+static int layout_copy(const char *from, const char *to, int files) { /* files copied, -1: failed */
+    static const char *const name[6] = {"state.txt", "order.txt", "categories.txt", "played.txt", "names.txt", "settings.txt"};
+    char src[64], dst[64], tmp[64];
+    int has = 0, n = 0, bad = 0;
+    for (int i = 0; i < files && !bad; i++) {
+        sceClibSnprintf(src, sizeof src, "%s%s", from, name[i]);
+        sceClibSnprintf(tmp, sizeof tmp, "%s%s.new", to, name[i]);
+        SceIoStat st;
+        if (sceIoGetstat(src, &st) < 0 || st.st_size == 0) continue;
+        int len = 0;
+        uint8_t *b = read_whole(src, &len, 64 * 1024);
+        SceUID fd = b ? sceIoOpen(tmp, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666) : -1;
+        int w = fd >= 0 ? sceIoWrite(fd, b, len) : -1;
+        if (fd >= 0) sceIoClose(fd);
+        if (b) sce_paf_free(b);
+        if (w != len || !len) bad = 1, xs_log("layout: cannot copy %s to %s (0x%08X, issue #39)", src, tmp, fd < 0 ? fd : w);
+        else has |= 1 << i, n++;
+    }
+    if (!(has & 1)) bad = 1; /* no state.txt: nothing to go by */
+    for (int i = 0; i < files; i++) {
+        sceClibSnprintf(dst, sizeof dst, "%s%s", to, name[i]);
+        sceClibSnprintf(tmp, sizeof tmp, "%s%s.new", to, name[i]);
+        if (bad) {
+            sceIoRemove(tmp);
+            continue;
+        }
+        if (!(has & (1 << i)) && i == 4 && files < 6) continue; /* restore: names.txt is the user's own file, kept */
+        sceIoRemove(dst); /* rename doesn't overwrite */
+        if ((has & (1 << i)) && sceIoRename(tmp, dst) < 0) n = -100, xs_log("layout: cannot rename %s (issue #39)", tmp);
+    }
+    return bad || n < 0 ? -1 : n;
+}
+static void layout_backup(void) {
+    save_state(); /* what is on screen now */
+    save_settings_now();
+    sceIoMkdir("ur0:data/psp2xmb/backup", 0777);
+    int n = layout_copy(LAYOUT_LIVE, LAYOUT_BACKUP, 6);
+    s_bak_msg = n > 0 ? 1 : 2, s_res_msg = 0;
+    xs_log("layout: backup %s, %d files in " LAYOUT_BACKUP " (issue #39)", n > 0 ? "done" : "failed", n);
+}
+static void update_running_app(void);
+static void ucat_tex(int c);
+static void layout_restore(void) {
+    sceIoMkdir("ux0:data", 0777), sceIoMkdir("ux0:data/psp2xmb", 0777); /* a freshly formatted card */
+    int n = layout_copy(LAYOUT_BACKUP, LAYOUT_LIVE, 5);
+    if (n < 0) {
+        s_res_msg = 2, s_cfg_dirty = 1;
+        xs_log("layout: restore failed (issue #39)");
+        return;
+    }
+    s_state_dirty = s_order_dirty = s_order_have = 0, s_played_max = 0;
+    kept_clear(s_keep_folder), kept_clear(s_keep_order), kept_clear(s_keep_played);
+    int bn = 0; /* of settings.txt only the layout's part: categories and Sort */
+    char *b = (char *)read_whole(LAYOUT_BACKUP "settings.txt", &bn, 16 * 1024);
+    if (b) {
+        if (s_ucat_name) sce_paf_memset(s_ucat_name, 0, UCATS * UCAT_NAME);
+        sce_paf_memset(s_cat_hidden, 0, sizeof s_cat_hidden);
+        for (int c = 0; c < NCAT; c++) s_cat_rank[c] = (uint8_t)c;
+        for (char *l = b; *l;) {
+            if (!sceClibStrncmp(l, "hide ", 5) && l[5] > '0' && l[5] < '0' + NCAT && l[5] != '4') s_cat_hidden[l[5] - '0'] = 1;
+            if (!sceClibStrncmp(l, "sort ", 5) && l[5] >= '0' && l[5] <= '2') s_sort = l[5] - '0';
+            layout_line(l);
+            while (*l && *l != '\n') l++;
+            if (*l) l++;
+        }
+        sce_paf_free(b);
+        save_settings_now();
+    }
+    if (s_open_folder) s_item = s_folder_ret; /* the rescan closes XMB Settings: back on its row */
+    s_cache_stop = 0; /* the pass has ended: the next one runs in full */
+    s_ux0_dirs = -2, s_skip_save = 1;
+    rescan_if_installed();
+    s_skip_save = 0;
+    update_running_app();
+    for (int c = NCAT_FIXED; c < NCAT; c++)
+        if (cat_exists(c)) ucat_tex(c);
+    s_layout_gen++, s_cfg_dirty = 1;
+    int f = 0;
+    for (int k = 0; k < MAX_FOLDERS; k++) f += s_folder_name[k][0] != 0;
+    xs_log("layout: restored from backup, %d files, %d folders (issue #39)", n, f);
+}
 static void cfg_line(int r, wchar_t *line) {
     line[0] = 0;
+    if (r == 30 || r == 31) {
+        w_copy(line, 64, r == 30 ? L"Back up layout" : L"Restore layout");
+        int m = r == 30 ? s_bak_msg : s_res_msg;
+        if (m) w_cat_ascii(line, 64, m == 2 ? ":  Failed" : r == 30 ? ":  Done" : ":  No backup");
+        return;
+    }
     if (r >= INFO_DRV) {
         info_line(r, line);
         return;
@@ -4257,6 +4359,7 @@ static void cfg_line(int r, wchar_t *line) {
     }
 }
 
+static int s_ask_restore; /* OPT_RESET asks for Restore layout, not Reset XMB Settings */
 static int s_del_armed, s_del_row; /* folder waiting for its second Delete press */
 static int s_del_app = -1;         /* app waiting for its second Delete press */
 /* app deletion: Sony's promoter (as VitaShell / the LiveArea delete), on its
@@ -4509,7 +4612,7 @@ static void opt_draw(void) {
         } else if (s_opt_mode == OPT_SHOWHIDE) {
             s_opt_title->SetString(paf::wstring(L"Show / Hide Categories"));
         } else if (s_opt_mode == OPT_RESET) {
-            s_opt_title->SetString(paf::wstring(L"Reset all XMB settings?"));
+            s_opt_title->SetString(paf::wstring(s_ask_restore ? L"Restore the layout backup?" : L"Reset all XMB settings?"));
         } else if (s_opt_mode == OPT_WAVE_EDIT) {
             wchar_t t[48];
             char d[8];
@@ -4916,6 +5019,7 @@ static void cfg_activate(int r) {
     }
     if (r >= CFG_GROUP0) { /* a group: its list, in place */
         s_cfg_group = (r - CFG_GROUP0) % NGROUPS;
+        s_bak_msg = s_res_msg = 0;
         if (s_cfg_group == G_STORAGE) storage_read();
         if (s_cfg_group == G_SYSINFO)
             xs_log("system info: battery %d%%, health %d%%, %d cycles, %d mAh, temp %d, cpu %d bus %d gpu %d MHz, %d min left",
@@ -4936,12 +5040,24 @@ static void cfg_activate(int r) {
         xs_log("xmb settings: show / hide panel (%d categories)", opt_count());
         return;
     }
-    if (r == cfg_reset_row()) { /* PS3: a Yes / No question first, No selected */
+    if (r == 30) {
+        layout_backup();
+        s_cfg_dirty = 1;
+        return;
+    }
+    SceIoStat bst;
+    if (r == 31 && sceIoGetstat(LAYOUT_BACKUP "state.txt", &bst) < 0) {
+        s_res_msg = 1, s_cfg_dirty = 1;
+        xs_log("layout: no backup to restore (issue #39)");
+        return;
+    }
+    if (r == 31 || r == cfg_reset_row()) { /* PS3: a Yes / No question first, No selected */
+        s_ask_restore = r == 31;
         s_opt_app = -1, s_opt_folder = 0, s_opt_open = 1;
         opt_set_mode(OPT_RESET);
         s_opt_sel = 1;
         opt_draw();
-        xs_log("settings: reset asked");
+        xs_log("settings: %s asked", s_ask_restore ? "layout restore" : "reset");
         return;
     }
     if (r >= CFG_ROWS) {
@@ -5588,7 +5704,11 @@ static void opt_apply(void) {
         return;
     }
     case OPT_RESET:
-        if (r == 0) sfx_confirm("reset"), reset_all_settings();
+        if (r == 0 && s_ask_restore) { /* the icon pass reads s_apps: stopped first, frame() goes on */
+            sfx_confirm("restore layout");
+            s_restore = 1;
+            if (!s_cache_done) s_cache_stop = 1;
+        } else if (r == 0) sfx_confirm("reset"), reset_all_settings();
         else xs_log("settings: reset cancelled");
         opt_close();
         return;
@@ -7732,6 +7852,7 @@ static void frame(void *arg) {
         lists_changed();
     }
     if (s_rescan_pending && s_cache_done && s_xmb_front && !s_open_folder) rescan_if_installed(); /* 0.4.1: the pass has stopped */
+    if (s_restore && s_cache_done && !s_uninst_state && s_xmb_front) s_restore = 0, layout_restore(); /* issue #39 */
     if (s_roms_rescan && !s_open_folder) {
         s_roms_rescan = 0;
         s_ux0_dirs = -2;

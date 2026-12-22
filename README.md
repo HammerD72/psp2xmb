@@ -103,7 +103,7 @@ Everything is in **Settings → XMB Settings**, in PS3-style submenus:
 | Group | What's in it |
 |---|---|
 | **Theme** | Wave colour, Icons (PS3 / Theme folder) |
-| **Categories** | Start in, Arrange categories, Show / Hide Categories, Custom categories |
+| **Categories** | Start in, Arrange categories, Show / Hide Categories, Custom categories, Back up layout, Restore layout |
 | **Display** | Sort, Scroll animation, Menu size, Game info line, Battery %, Idle dim, X button, Icon style, OLED care, Switcher shortcuts, Debug log |
 | **Sound** | Sounds, Sound volume |
 | **Select button** | Off or Arrange categories |
@@ -233,6 +233,7 @@ Turn on **Debug log** (**Settings → XMB Settings → Display → Debug log**),
 
 - With Debug log off, psp2xmb still writes boot information and every error, so there's always something to go on.
 - If the Vita crashed and rebooted, the log of that session is kept as `ur0:data/psp2xmb/psp2xmb.old.log`. Attach that one too.
+- **Lost your folders or app order?** XMB Settings > Categories > **Back up layout** saves folders, app order, categories, hidden apps and your own names to `ur0:data/psp2xmb/backup/`, and **Restore layout** puts the last backup back (last played dates included).
 - Something wrong after an update? **Reset XMB Settings** puts every setting back without touching your custom categories, folders or icons.
 - Vita won't boot? Hold **L** while booting to skip plugins, then remove the line from `config.txt`.
 
