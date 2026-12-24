@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, wifi-icon-build]
   pull_request:
   workflow_dispatch:
 

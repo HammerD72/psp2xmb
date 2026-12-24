@@ -32,6 +32,7 @@ if [ ! -x "$WORK/psp2cxml-tool/mbuild/psp2cxml-tool" ]; then
   cd "$WORK"
   [ -d psp2cxml-tool ] || git clone -q https://github.com/Princess-of-Sleeping/psp2cxml-tool
   git -C psp2cxml-tool checkout -q d971a9a9892c122b4edef15d335326b2a551fec4
+  sed -i "s|https://www.zlib.net/fossils/|https://github.com/madler/zlib/releases/download/v1.3.1/|" psp2cxml-tool/CMakeLists.txt
   cmake -S psp2cxml-tool -B psp2cxml-tool/mbuild -DCMAKE_POLICY_VERSION_MINIMUM=3.5 >/dev/null
   # its build downloads zlib, which sometimes fails: retry
   for i in 1 2 3; do
