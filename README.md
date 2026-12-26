@@ -59,7 +59,7 @@ psp2xmb is a taiHEN plugin that turns the LiveArea home screen into a PS3-style 
 - Everything in `ux0:app` and `ur0:app` (apps such as VitaDeploy installed to internal storage), the game in the game card slot, plus Sony's system apps from `vs0:app`.
 - Installing something, or putting in, taking out or swapping a game card, updates the list when you come back to the home screen.
 - **Sort**: Recently played, A-Z or Manual. Change it in XMB Settings, or straight from the Triangle menu on any item.
-- **Move** (Square, or Triangle > **Move to...**): pick up an app or folder. Left/Right carries it to another category; Up/Down puts it where you want. Sort: Manual keeps that order.
+- **Move** (Square, or Triangle > **Move to...**): pick up an app or folder. Left/Right carries it to another category; Up/Down puts it where you want. In Sort: A-Z it keeps that spot and everything else stays alphabetical around it (put it back in its A-Z place and it's sorted with the rest again); Sort: Manual keeps the whole order.
 - **Folders** (up to 48): Triangle > **Move to Folder...** creates one or adds to one. Rename, delete or sort them from their own Triangle menu.
 - **Hide**: hidden apps come back from XMB Settings > Hidden apps.
 - **Rename**: put `TITLEID=Name` lines in `ux0:data/psp2xmb/names.txt` (for example `PSPEMU007=Policenauts`).

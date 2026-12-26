@@ -202,7 +202,7 @@ static int ucat_alloc(void) {
     return s_ucat_name != NULL;
 }
 static int s_start_cat = -1; /* XMB Settings "Start in": -1 the last used category, else that category */
-static int s_sort;      /* XMB Settings "Sort": 0 recently played first, 1 A-Z, 2 Manual (Square = Move, order.txt) */
+static int s_sort;      /* XMB Settings "Sort": 0 recently played first, 1 A-Z (moved entries keep their spot, az.txt), 2 Manual (Square = Move, order.txt) */
 static int s_vol_level = 2; /* XMB Settings "Sound volume": 0 low, 1 mid, 2 high */
 static int s_bat_on = 1;   /* XMB Settings "Battery %" next to the clock */
 static int s_clock_force;  /* redraw the clock line now */
@@ -423,6 +423,7 @@ struct App {
     int played;         /* order of last use (higher = more recent), 0 = never */
     int pdate;          /* day of last use, yyyymmdd (0 = unknown) */
     int rank;           /* Sort: Manual position in its list (lower first), 0 = not placed */
+    int pin;            /* Sort: A-Z spot of a moved app (pin_make), 0 = alphabetical */
     wchar_t title[64];
 };
 static App *s_apps;
@@ -509,6 +510,13 @@ static_assert(MAX_FOLDERS + 1 < 64, "folder ids (and FOLDER_CFG) must stay under
 static uint8_t *s_folder_id; /* s_app_cap entries, with s_apps */
 static uint8_t s_folder_cat[MAX_FOLDERS];
 static char s_folder_name[MAX_FOLDERS][FOLDER_NAME]; /* "" = slot unused */
+/* Sort: A-Z, an app or folder the user moved (Square) keeps its spot, the rest
+ * stays alphabetical around it: the list it was moved in (a category, or NCAT +
+ * a folder's id) and its position there. In another list the spot means nothing
+ * and is ignored. */
+static int s_folder_pin[MAX_FOLDERS];
+static int s_pins_dirty;
+static int pin_make(int list, int pos) { return list << 16 | (pos + 1); }
 
 #define FOLDER_CFG (MAX_FOLDERS + 1) /* XMB Settings, open in place */
 static int folder_exists(int id) { return id == FOLDER_CFG || (id >= 1 && id <= MAX_FOLDERS && s_folder_name[id - 1][0]); }
@@ -910,7 +918,7 @@ struct Kept {
     char *p;
     int n, cap;
 };
-static Kept s_keep_folder, s_keep_order, s_keep_played;
+static Kept s_keep_folder, s_keep_order, s_keep_played, s_keep_pins;
 static int kept_add(Kept &k, const char *id, const char *l, const char *e) {
     if (e > l && e[-1] == '\r') e--;
     int len = (int)(e - l), rom = id[0] == 'R';
@@ -946,6 +954,9 @@ static int kept_put(const Kept &k, char *out, int on, int room) {
 }
 /* folder id is gone: a new folder with the same id must not get its apps */
 static void kept_drop_folder(int id) {
+    if (s_folder_pin[id - 1]) s_folder_pin[id - 1] = 0, s_pins_dirty = 1; /* nor its A-Z spots */
+    for (int i = 0; i < s_app_count; i++)
+        if (s_apps[i].pin >> 16 == NCAT + id) s_apps[i].pin = 0, s_pins_dirty = 1;
     Kept &k = s_keep_folder;
     int w = 0;
     for (int a = 0; a < k.n;) {
@@ -1026,6 +1037,59 @@ static void save_order(void) {
     write_file(ORDER_PATH, s.p, on);
 }
 
+/* Sort: A-Z spots, ux0:data/psp2xmb/az.txt: "<TITLEID> <list> <position>" per
+ * moved app, "F <id> <list> <position>" per moved folder. Read with every scan,
+ * whatever the Sort: a folder deleted or renumbered in another Sort changes it */
+#define PINS_PATH "ux0:data/psp2xmb/az.txt"
+static int pin_num(const char *&c, const char *e) {
+    int v = 0;
+    while (c < e && *c == ' ') c++;
+    for (; c < e && *c >= '0' && *c <= '9'; c++) v = v * 10 + (*c - '0');
+    return v;
+}
+static void load_pins(void) {
+    for (int i = 0; i < s_app_count; i++) s_apps[i].pin = 0;
+    sce_paf_memset(s_folder_pin, 0, sizeof s_folder_pin);
+    s_pins_dirty = 0;
+    Scratch s(32768);
+    if (!s.p || read_file(PINS_PATH, s) <= 0) return;
+    kept_clear(s_keep_pins);
+    int na = 0, nf = 0;
+    for (const char *l = s.p; *l;) {
+        const char *e = l;
+        while (*e && *e != '\n') e++;
+        int folder = l[0] == 'F' && l[1] == ' ';
+        if (folder || (e - l >= 13 && l[9] == ' ')) {
+            const char *c = l + (folder ? 1 : 9);
+            int id = folder ? pin_num(c, e) : 0, list = pin_num(c, e), pos = pin_num(c, e);
+            if (list <= NCAT + MAX_FOLDERS && pos < MAX_APPS) {
+                if (folder) {
+                    if (id >= 1 && id <= MAX_FOLDERS) s_folder_pin[id - 1] = pin_make(list, pos), nf++;
+                } else {
+                    int found = 0;
+                    for (int i = 0; i < s_app_count; i++)
+                        if (sceClibMemcmp(s_apps[i].id, l, 9) == 0) s_apps[i].pin = pin_make(list, pos), na++, found = 1;
+                    if (!found) kept_add(s_keep_pins, l, l, e);
+                }
+            }
+        }
+        l = *e ? e + 1 : e;
+    }
+    xs_log("order: A-Z keeps %d moved apps and %d moved folders in place (%s)", na, nf, PINS_PATH);
+}
+static void save_pins(void) {
+    Scratch s(32768);
+    if (!s.p) return;
+    int on = 0;
+    for (int k = 0; k < MAX_FOLDERS; k++)
+        if (s_folder_pin[k]) on += sceClibSnprintf(s.p + on, s.n - on, "F %d %d %d\n", k + 1, s_folder_pin[k] >> 16, (s_folder_pin[k] & 0xFFFF) - 1);
+    for (int i = 0; i < s_app_count; i++)
+        if (s_apps[i].pin && on + 24 < s.n)
+            on += sceClibSnprintf(s.p + on, s.n - on, "%s %d %d\n", s_apps[i].id, s_apps[i].pin >> 16, (s_apps[i].pin & 0xFFFF) - 1);
+    on = kept_put(s_keep_pins, s.p, on, s.n);
+    write_file(PINS_PATH, s.p, on);
+}
+
 static void save_played(void) {
     Scratch s(16384);
     if (!s.p) return;
@@ -1059,6 +1123,91 @@ static int app_before(int a, int b) {
     if ((a == s_running_app) != (b == s_running_app)) return a == s_running_app;
     if (!s_sort && s_apps[a].played != s_apps[b].played) return s_apps[a].played > s_apps[b].played;
     return wless(s_apps[a].title, s_apps[b].title);
+}
+
+static int folder_name_before(int a, int b);
+/* ---------- Sort: A-Z with moved entries ----------
+ * o[0..n) holds one kind only, apps or folders; list as in pin_make */
+static int *pin_ref(int e) { return e < MAX_APPS ? &s_apps[e].pin : &s_folder_pin[e - MAX_APPS - 1]; }
+static int pin_pos(int e, int list) { /* its spot in this list, -1: alphabetical */
+    int v = *pin_ref(e);
+    return v && v >> 16 == list ? (v & 0xFFFF) - 1 : -1;
+}
+/* always on top, not counted in the spots: XMB Settings and Trophies */
+static int pin_heads(const short *o, int n) {
+    int h = 0;
+    while (h < n && o[h] < MAX_APPS && (s_apps[o[h]].system == 2 || (s_apps[o[h]].system == 1 && wcontains(s_apps[o[h]].title, "troph")))) h++;
+    return h;
+}
+/* the running app, listed first unless it was moved. The spots count it where
+ * the alphabet has it, so they are the same once it is closed */
+static int pin_running(int e, int list) { return e < MAX_APPS && e == s_running_app && pin_pos(e, list) < 0; }
+/* a sorted list: the moved entries out of it, then each into its spot */
+static void pin_apply(short *o, int n, int list) {
+    if (s_sort != 1) return;
+    int h = pin_heads(o, n), w = h, p = 0;
+    for (int i = h; i < n; i++) p += pin_pos(o[i], list) >= 0;
+    if (!p) return;
+    Scratch s(sizeof(short) * p);
+    if (!s.p) return; /* no heap: plain A-Z this once */
+    short *t = (short *)s.p;
+    int run = h < n && pin_running(o[h], list) ? o[h] : -1;
+    for (int i = h; run >= 0 && i + 1 < n && !wless(s_apps[run].title, s_apps[o[i + 1]].title); i++) o[i] = o[i + 1], o[i + 1] = (short)run;
+    p = 0;
+    for (int i = h; i < n; i++) {
+        int e = o[i], v = pin_pos(e, list), j = p;
+        if (v < 0) {
+            o[w++] = (short)e;
+            continue;
+        }
+        for (; j > 0 && v < pin_pos(t[j - 1], list); j--) t[j] = t[j - 1];
+        t[j] = (short)e, p++;
+    }
+    for (int k = 0; k < p; k++, w++) { /* lowest spot first, so a later one never shifts it */
+        int at = h + pin_pos(t[k], list);
+        if (at > w) at = w; /* the list got shorter */
+        for (int j = w; j > at; j--) o[j] = o[j - 1];
+        o[at] = t[k];
+    }
+    if (run < 0) return;
+    int r = h;
+    while (o[r] != run) r++;
+    for (; r > h; r--) o[r] = o[r - 1];
+    o[h] = (short)run; /* and on top again */
+}
+/* the spots of all the moved entries, numbered as the list now stands */
+static void pin_number(const short *o, int n, int list) {
+    int j = pin_heads(o, n), pos = 0, run = j < n && pin_running(o[j], list) ? o[j++] : -1;
+    for (; j < n; j++, pos++) {
+        if (pin_pos(o[j], list) >= 0) *pin_ref(o[j]) = pin_make(list, pos);
+        else if (run >= 0 && wless(s_apps[run].title, s_apps[o[j]].title)) run = -1, pos++;
+    }
+    s_pins_dirty = 1;
+}
+/* entry k of o changes places with its neighbour k2 and keeps that spot */
+static int pin_step(short *o, int n, int k, int k2, int list) {
+    if (pin_running(o[k2], list)) return 0; /* the running app stays above */
+    short e = o[k];
+    o[k] = o[k2], o[k2] = e;
+    *pin_ref(e) = pin_make(list, 0); /* moved: before the count, it may be the running app */
+    pin_number(o, n, list);
+    return 1;
+}
+/* put down where the alphabet has it anyway: an ordinary entry again */
+static int pin_release(short *o, int n, int k, int list) {
+    int e = o[k];
+    if (pin_pos(e, list) < 0 || e == s_running_app) return 0;
+    int h = pin_heads(o, n);
+    for (int d = -1; d <= 1; d += 2)
+        for (int j = k + d; j >= h && j < n && !pin_running(o[j], list); j += d) {
+            if (pin_pos(o[j], list) >= 0) continue;
+            int a = d < 0 ? e : o[j], b = d < 0 ? o[j] : e; /* a before b: out of order */
+            if (a < MAX_APPS ? app_before(a, b) : folder_name_before(a - MAX_APPS - 1, b - MAX_APPS - 1)) return 0;
+            break;
+        }
+    *pin_ref(e) = 0;
+    pin_number(o, n, list); /* the running app's own place may count differently now */
+    return 1;
 }
 
 /* ux0:data/psp2xmb/apps.txt: every app found, to vet the lists:
@@ -1104,6 +1253,7 @@ static void rebuild_flist(void) {
         }
         s_flist[j] = (short)i;
     }
+    pin_apply(s_flist, s_flist_n, NCAT + s_open_folder);
 }
 
 /* folder slot a's name before slot b's, A-Z with case ignored */
@@ -1139,6 +1289,7 @@ static void build_lists(void) {
     /* folders first, in slot order */
     for (int c = 0; c < NCAT; c++) {
         if (!s_list[c]) continue;
+        pin_apply(s_list[c], s_list_n[c], c); /* Sort A-Z: the moved apps */
         int nf = 0;
         for (int k = 0; k < MAX_FOLDERS; k++) nf += s_folder_name[k][0] && s_folder_cat[k] == c;
         if (!nf) continue;
@@ -1154,6 +1305,7 @@ static void build_lists(void) {
                 }
                 s_list[c][j] = (short)ENTRY_FOLDER(k + 1);
             }
+        pin_apply(s_list[c], nf, c); /* and the moved folders */
         s_list_n[c] += nf;
         static int az_logged;
         if (s_sort == 1 && nf > 1 && !az_logged++) xs_log("folders: %d in category %d sorted A-Z", nf, c);
@@ -1853,6 +2005,7 @@ static void scan_apps(void) {
     load_user_cats();
     load_names();
     load_played();
+    load_pins();
     if (s_sort == 2) load_order();
     else s_order_have = 0; /* issue #39: the scan cleared the ranks; Sort > Manual reads order.txt again (it saved an empty order) */
     build_lists();
@@ -3088,6 +3241,7 @@ static void save_state(void) {
     n = kept_put(s_keep_folder, s.p, n, s.n);
     write_file(STATE_PATH, s.p, n);
     if (s_order_dirty) s_order_dirty = 0, save_order(); /* Sort: Manual, with the same debounce */
+    if (s_pins_dirty) s_pins_dirty = 0, save_pins();    /* Sort: A-Z, likewise */
 }
 
 static int parse_int(const char **p) {
@@ -4159,7 +4313,7 @@ static void update_running_app(void) {
 static int s_bak_msg, s_res_msg; /* backup: 1 done, 2 failed; restore: 1 no backup, 2 failed */
 static int s_restore; /* restore asked: frame() does it once the icon pass has stopped */
 static int layout_copy(const char *from, const char *to, int files) { /* files copied, -1: failed */
-    static const char *const name[6] = {"state.txt", "order.txt", "categories.txt", "played.txt", "names.txt", "settings.txt"};
+    static const char *const name[7] = {"state.txt", "order.txt", "categories.txt", "played.txt", "az.txt", "names.txt", "settings.txt"};
     char src[64], dst[64], tmp[64];
     int has = 0, n = 0, bad = 0;
     for (int i = 0; i < files && !bad; i++) {
@@ -4184,7 +4338,7 @@ static int layout_copy(const char *from, const char *to, int files) { /* files c
             sceIoRemove(tmp);
             continue;
         }
-        if (!(has & (1 << i)) && i == 4 && files < 6) continue; /* restore: names.txt is the user's own file, kept */
+        if (!(has & (1 << i)) && i == 5 && files < 7) continue; /* restore: names.txt is the user's own file, kept */
         sceIoRemove(dst); /* rename doesn't overwrite */
         if ((has & (1 << i)) && sceIoRename(tmp, dst) < 0) n = -100, xs_log("layout: cannot rename %s (issue #39)", tmp);
     }
@@ -4194,7 +4348,7 @@ static void layout_backup(void) {
     save_state(); /* what is on screen now */
     save_settings_now();
     sceIoMkdir("ur0:data/psp2xmb/backup", 0777);
-    int n = layout_copy(LAYOUT_LIVE, LAYOUT_BACKUP, 6);
+    int n = layout_copy(LAYOUT_LIVE, LAYOUT_BACKUP, 7);
     s_bak_msg = n > 0 ? 1 : 2, s_res_msg = 0;
     xs_log("layout: backup %s, %d files in " LAYOUT_BACKUP " (issue #39)", n > 0 ? "done" : "failed", n);
 }
@@ -4202,14 +4356,14 @@ static void update_running_app(void);
 static void ucat_tex(int c);
 static void layout_restore(void) {
     sceIoMkdir("ux0:data", 0777), sceIoMkdir("ux0:data/psp2xmb", 0777); /* a freshly formatted card */
-    int n = layout_copy(LAYOUT_BACKUP, LAYOUT_LIVE, 5);
+    int n = layout_copy(LAYOUT_BACKUP, LAYOUT_LIVE, 6);
     if (n < 0) {
         s_res_msg = 2, s_cfg_dirty = 1;
         xs_log("layout: restore failed (issue #39)");
         return;
     }
-    s_state_dirty = s_order_dirty = s_order_have = 0, s_played_max = 0;
-    kept_clear(s_keep_folder), kept_clear(s_keep_order), kept_clear(s_keep_played);
+    s_state_dirty = s_order_dirty = s_order_have = s_pins_dirty = 0, s_played_max = 0;
+    kept_clear(s_keep_folder), kept_clear(s_keep_order), kept_clear(s_keep_played), kept_clear(s_keep_pins);
     int bn = 0; /* of settings.txt only the layout's part: categories and Sort */
     char *b = (char *)read_whole(LAYOUT_BACKUP "settings.txt", &bn, 16 * 1024);
     if (b) {
@@ -4992,6 +5146,7 @@ static void seed_order(void) {
             while (j > 0 && app_before(i, o[j - 1])) o[j] = o[j - 1], j--;
             o[j] = (short)i;
         }
+        pin_apply(o, n, NCAT + f);
         for (int k = 0; k < n; k++) s_apps[o[k]].rank = (1 << 20) + k, r++;
     }
     s_order_have = 1, s_order_dirty = 1;
@@ -6270,9 +6425,28 @@ static void carry_begin(void) {
     sfx_play(SFX_DECIDE);
     xs_log("move: picked up %s in category %d", e < MAX_APPS ? s_apps[e].id : s_folder_name[e - MAX_APPS - 1], s_selected);
 }
+/* the apps or the folders of the list on screen, whichever e is one of (the
+ * folders come first); k: the cursor in it, list: as in pin_make */
+static short *carry_block(int e, int *n, int *list, int *k) {
+    short *l = view_list();
+    int vn = view_n(), nf = 0;
+    while (nf < vn && l[nf] >= MAX_APPS) nf++;
+    int at = e < MAX_APPS ? nf : 0;
+    *n = e < MAX_APPS ? vn - nf : nf, *k = s_item - at;
+    *list = s_open_folder ? NCAT + s_open_folder : s_selected;
+    return l + at;
+}
 static void carry_drop(const char *how) {
     int e = s_carry;
     s_carry = -1;
+    if (s_sort == 1 && cur_entry(s_item) == e) {
+        int n, list, k;
+        short *o = carry_block(e, &n, &list, &k);
+        if (pin_release(o, n, k, list)) {
+            s_state_dirty = 1, s_state_t = now_us();
+            xs_log("move: back in its A-Z place, sorted with the rest again");
+        }
+    }
     if (s_selected != s_carry_cat) {
         save_user_cats();
         if (e >= MAX_APPS) folders_changed();
@@ -6297,11 +6471,24 @@ static void carry_cat(int step) { /* Left/Right: the carried entry into the next
     carry_find();
     sfx_play(SFX_CURSOR);
 }
-/* Up/Down: swaps it with its neighbour. Apps: Sort becomes Manual (seeded
- * from what's on screen, so nothing jumps); folders: their slots swap */
+/* Up/Down: swaps it with its neighbour. Sort A-Z stays, the moved one keeps its
+ * spot (pin_step). Recently played becomes Manual (seeded from what's on
+ * screen, or order.txt's order); in Manual, folders swap their slots */
 static void carry_step(int d) {
     int e2 = cur_entry(s_item + d);
     if (!carry_movable(e2) || (e2 < MAX_APPS) != (s_carry < MAX_APPS)) return; /* list end, a pinned row, or apps vs folders */
+    if (s_sort == 1) {
+        int n, list, k;
+        short *o = carry_block(s_carry, &n, &list, &k);
+        if (!pin_step(o, n, k, k + d, list)) return;
+        s_state_dirty = 1, s_state_t = now_us(); /* az.txt, with state.txt */
+        build_lists();
+        carry_find();
+        sfx_play(SFX_CURSOR);
+        static int az_logged;
+        if (!az_logged++) xs_log("move: Up/Down in Sort A-Z, it stays A-Z and the moved %s keeps its spot", s_carry < MAX_APPS ? "app" : "folder");
+        return;
+    }
     if (s_sort != 2) {
         sort_set(2);
         save_settings();
@@ -6326,6 +6513,13 @@ static void carry_step(int d) {
         sceClibMemcpy(s_folder_name[b], nm, FOLDER_NAME);
         uint8_t ct = s_folder_cat[a];
         s_folder_cat[a] = s_folder_cat[b], s_folder_cat[b] = ct;
+        int pn = s_folder_pin[a]; /* their A-Z spots, and those of the apps inside, go with them */
+        s_folder_pin[a] = s_folder_pin[b], s_folder_pin[b] = pn;
+        for (int i = 0; i < s_app_count; i++) {
+            int in = s_apps[i].pin >> 16, to = in == NCAT + a + 1 ? NCAT + b + 1 : in == NCAT + b + 1 ? NCAT + a + 1 : in;
+            if (to != in) s_apps[i].pin = to << 16 | (s_apps[i].pin & 0xFFFF), s_pins_dirty = 1;
+        }
+        if (s_folder_pin[a] || s_folder_pin[b]) s_pins_dirty = 1;
         for (int i = 0; i < s_app_count; i++)
             if (s_folder_id[i] == a + 1) s_folder_id[i] = (uint8_t)(b + 1);
             else if (s_folder_id[i] == b + 1) s_folder_id[i] = (uint8_t)(a + 1);
